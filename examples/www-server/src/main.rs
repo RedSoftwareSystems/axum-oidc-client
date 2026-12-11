@@ -22,6 +22,10 @@
 //! | `cache-l2`    | Redis only                       | Redis server        |
 //! | `cache-l1-l2` | Moka L1 + Redis L2 (two-tier)    | Redis server        |
 //!
+//! The SQL (`cache-pg`, `cache-mysql`, `cache-sqlite`) and Hiqlite
+//! (`cache-hiqlite`) backends, alone or with a `cache-l1-` prefix, are listed in
+//! the [`cache`] module.
+//!
 //! ### Selecting a cache backend
 //!
 //! ```bash
@@ -100,8 +104,11 @@
 //!
 //! ### Auth (automatic)
 //! - `GET /auth/callback` - OAuth callback endpoint
-//! - `GET /auth/logout` - Logout endpoint
-//! - `GET /auth/logout?redirect=/path` - Logout with custom redirect
+//! - `POST /auth/logout` - Logout endpoint (POST only; `GET` answers 405)
+//! - `POST /auth/logout?redirect=/path` - Logout with custom redirect. With an
+//!   OIDC end-session endpoint the path travels through the provider in the
+//!   `state` parameter, so the provider must have `--logout-callback-uri`
+//!   registered as a post-logout redirect URI.
 //!
 //! ## Configuration Options
 //!
@@ -120,7 +127,7 @@
 use axum::{Router, routing::get};
 
 use axum_oidc_client::authentication::{
-    AuthLayer, LogoutHandler,
+    AuthenticationLayer, LogoutHandler,
     logout::{handle_default_logout::DefaultLogoutHandler, handle_oidc_logout::OidcLogoutHandler},
 };
 
@@ -159,7 +166,7 @@ mod routes;
 #[tokio::main]
 async fn main() {
     // Load the dotenv file and parse CLI arguments in one step.
-    // Priority for the dotenv path: --dotenv-file / DOTENV_FILE env var > .env.local > .env
+    // Priority for the dotenv path: --dotenv-file / DOTENV_FILE env var > ../.env.local > .env.local > .env
     // The dotenv keys are injected into the process environment before clap
     // resolves `env = "…"` annotations, so they act as transparent fallbacks.
     let (args, using_dotenv) = config::Args::parse_and_load();
@@ -177,8 +184,10 @@ async fn main() {
         .expect("Failed to build OAuth configuration");
 
     // Build the auth cache.  The concrete implementation is chosen at compile
-    // time by the active cache feature flag (cache-l2 / cache-l1 / cache-l1-l2).
-    let cache = cache::build_cache(&args).await;
+    // time by the active cache feature flag (see the `cache` module).  With
+    // Hiqlite this also starts the embedded node, stopped after the server.
+    let built_cache = cache::build_cache(&args).await;
+    let cache = built_cache.cache.clone();
 
     let config_arc = Arc::new(config);
 
@@ -194,7 +203,7 @@ async fn main() {
 
     // Build the application router with authentication middleware.
     // /health is registered on the outer router so it is never intercepted
-    // by AuthLayer and never triggers an OIDC redirect.
+    // by AuthenticationLayer and never triggers an OIDC redirect.
     let app = Router::new()
         .route("/health", get(routes::health::health))
         .merge(
@@ -204,7 +213,10 @@ async fn main() {
                 .route("/tokeninfo", get(routes::tokeninfo::tokeninfo))
                 .route("/resources", get(routes::resources::resources))
                 .nest("/api", api_router)
-                .layer(AuthLayer::new(config_arc, cache, logout_handler)),
+                .layer(
+                    AuthenticationLayer::new(config_arc, cache, logout_handler)
+                        .expect("Failed to build authentication layer"),
+                ),
         );
 
     // Resolve the bind address from CLI arguments.
@@ -235,8 +247,9 @@ async fn main() {
         "  - GET /api/protected/resource2       (proxy → {}/protected/resource2)",
         args.api_server
     );
-    println!("  - GET /auth/logout                   (logout → home)");
-    println!("  - GET /auth/logout?redirect=/path    (logout → custom path)");
+    println!("  - POST /auth/logout                  (logout → home)");
+    println!("  - POST /auth/logout?redirect=/path   (logout → custom path)");
+    println!("  - GET /auth/logout/callback          (OIDC post-logout callback)");
 
     // Display the full configuration including the active cache backend.
     args.print_config();
@@ -247,7 +260,37 @@ async fn main() {
         .await
         .expect("Failed to bind to address");
 
+    // Serve until Ctrl-C or SIGTERM (`make stop`, `docker stop`), let in-flight
+    // requests finish, then stop the cache (with Hiqlite: the embedded node).
     axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
         .await
         .expect("Failed to start server");
+
+    built_cache.shutdown().await;
+}
+
+/// Resolve on Ctrl-C (SIGINT) or, on Unix, SIGTERM.
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        tokio::signal::ctrl_c()
+            .await
+            .expect("failed to listen for Ctrl-C");
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("failed to listen for SIGTERM")
+            .recv()
+            .await;
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        () = ctrl_c => {},
+        () = terminate => {},
+    }
+    println!("🛑 Shutting down…");
 }

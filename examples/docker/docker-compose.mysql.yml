@@ -1,31 +1,22 @@
-# docker-compose.mysql.yml — MySQL 8 + nightly OPTIMIZE / ANALYZE cron + api-server + www-server
+# docker-compose.mysql.yml — MySQL 8 + api-server + www-server
 #
 # Services
 # ────────
 #   mysql               – MySQL 8.0 with InnoDB tuned for a high-churn ephemeral
 #                         cache table (small rows, heavy INSERT/DELETE traffic).
-#   mysql-optimize-cron – A lightweight Alpine-based container that runs
-#                         `OPTIMIZE TABLE oidc_cache` and `ANALYZE TABLE oidc_cache`
-#                         every day at midnight (UTC by default).
 #   api-server          – JWT-validated API server (internal only, port 8181).
 #   www-server          – OAuth2 / OIDC front-end, exposed on host port 8080.
 #                         Uses MySQL as the session-cache backend
 #                         (cache-mysql or cache-l1-mysql).
 #
-#                   Why both?
-#                   • OPTIMIZE TABLE  – rebuilds the InnoDB tablespace to
-#                     reclaim fragmented free pages left after bulk DELETEs.
-#                     Unlike PostgreSQL's dead-tuple model, InnoDB's purge
-#                     thread reclaims row storage automatically, but page
-#                     fragmentation (holes in the B-tree) accumulates over
-#                     time and must be addressed with a full table rebuild.
-#                     OPTIMIZE TABLE is equivalent to ALTER TABLE … ENGINE=InnoDB
-#                     and therefore takes a brief metadata lock, so scheduling
-#                     it during off-peak hours is recommended.
-#                   • ANALYZE TABLE   – refreshes InnoDB index statistics so
-#                     the query optimiser keeps choosing the `expires_at` index
-#                     for cleanup and read queries after the row distribution
-#                     has shifted significantly.
+# Maintenance
+# ───────────
+#   None scheduled.  www-server deletes expired rows itself (cleanup task),
+#   InnoDB's purge thread frees their pages for reuse, and the table's transient
+#   index statistics (STATS_PERSISTENT=0, see mysql/init) are recalculated
+#   automatically once 1/16 of the rows have changed.  The .ibd file stays
+#   at its peak size; `make mysql-optimize` rebuilds the table on demand
+#   (OPTIMIZE + ANALYZE TABLE, brief metadata lock).
 #
 # Quick start
 # ───────────
@@ -40,8 +31,6 @@
 #   MYSQL_DATABASE        – database / schema name      (default: oidc_cache)
 #   MYSQL_ROOT_PASSWORD   – root password for init      (default: root_pass)
 #   MYSQL_PORT            – host-side port mapping      (default: 3306)
-#   OPTIMIZE_SCHEDULE     – cron expression             (default: 0 0 * * *)
-#                           Override to test more frequently: "*/5 * * * *"
 #
 # Application environment variables (set in shared .env.local / DOTENV_FILE)
 # ────────────────────────────────────────────────────────────────────────────
@@ -166,37 +155,6 @@ services:
     networks:
       - oidc-mysql-net
 
-  # ── Nightly OPTIMIZE + ANALYZE cron ──────────────────────────────────────────
-  #
-  # Why a separate container rather than a MySQL EVENT?
-  #   • The MySQL Event Scheduler requires the `event_scheduler=ON` GUC and
-  #     superuser privileges to create events, which couples maintenance logic
-  #     to the database schema.
-  #   • A sidecar container is self-contained, observable via `docker logs`,
-  #     and can be restarted or rescheduled independently of the database.
-  #   • OPTIMIZE TABLE acquires a metadata lock which can block DML for a
-  #     moment; running it from outside the database makes the window explicit.
-  mysql-optimize-cron:
-    build:
-      context: ./mysql-optimize-cron
-      dockerfile: Dockerfile
-    container_name: oidc-mysql-optimize-cron
-
-    environment:
-      <<: *mysql-env
-      MYSQL_HOST: mysql
-      MYSQL_PORT_INNER: 3306
-      # 5-field cron expression: minute hour dom month dow
-      # Default: every day at midnight UTC
-      OPTIMIZE_SCHEDULE: ${OPTIMIZE_SCHEDULE:-0 0 * * *}
-
-    depends_on:
-      mysql:
-        condition: service_healthy
-
-    networks:
-      - oidc-mysql-net
-
   # ── api-server ────────────────────────────────────────────────────────────────
   #
   # JWT-validated API server.  Validates Bearer tokens issued by the OIDC
@@ -204,8 +162,8 @@ services:
   # only from www-server via the internal oidc-mysql-net network.
   api-server:
     build:
-      # Build context must be the repository root so the workspace path
-      # `path = "../.."` in Cargo.toml resolves correctly.
+      # Build context must be the repository root so the workspace manifest
+      # and the library crate (crates/axum-oidc-client/) are in the build context.
       context: ../..
       dockerfile: examples/api-server/Dockerfile
     image: axum-api-server:latest

@@ -58,6 +58,8 @@ PORT       ?= 8080
 #   cache-l1-mysql    Two-tier: Moka L1 in front of MySQL L2
 #   cache-sqlite      SQLite only  (no external server required)
 #   cache-l1-sqlite   Two-tier: Moka L1 in front of SQLite L2
+#   cache-hiqlite     Hiqlite only (embedded node, no external server)
+#   cache-l1-hiqlite  Two-tier: Moka L1 in front of Hiqlite L2
 #
 # Override on the command line:
 #   make run FEATURES=cache-l2
@@ -70,6 +72,7 @@ COMPOSE_FILE        ?= $(COMPOSE_DIR)/docker-compose.postgres.yml
 COMPOSE_FILE_MYSQL  ?= $(COMPOSE_DIR)/docker-compose.mysql.yml
 COMPOSE_FILE_REDIS  ?= $(COMPOSE_DIR)/docker-compose.redis.yml
 COMPOSE_FILE_SQLITE ?= $(COMPOSE_DIR)/docker-compose.sqlite.yml
+COMPOSE_FILE_HIQLITE ?= $(COMPOSE_DIR)/docker-compose.hiqlite.yml
 COMPOSE_FILE_L1     ?= $(COMPOSE_DIR)/docker-compose.l1.yml
 
 # Translate FEATURES into the cargo flag pair used by all targets.
@@ -110,12 +113,15 @@ help:
 	@echo "  make run-l1-mysql       - Moka L1 + MySQL L2             (cache-l1-mysql)"
 	@echo "  make run-sqlite         - SQLite only                    (cache-sqlite)"
 	@echo "  make run-l1-sqlite      - Moka L1 + SQLite L2            (cache-l1-sqlite)"
+	@echo "  make run-hiqlite        - Hiqlite only                   (cache-hiqlite)"
+	@echo "  make run-l1-hiqlite     - Moka L1 + Hiqlite L2           (cache-l1-hiqlite)"
 	@echo ""
 	@echo -e "$(YELLOW)Cache-specific dev (watch) shortcuts:$(NC)"
 	@echo "  make dev-l1  / dev-redis  / dev-l1-redis"
 	@echo "  make dev-pg  / dev-l1-pg"
 	@echo "  make dev-mysql / dev-l1-mysql"
 	@echo "  make dev-sqlite / dev-l1-sqlite"
+	@echo "  make dev-hiqlite / dev-l1-hiqlite"
 	@echo ""
 	@echo -e "$(YELLOW)Build:$(NC)"
 	@echo "  make build              - Debug build     (FEATURES=$(FEATURES))"
@@ -127,6 +133,7 @@ help:
 	@echo "  make build-pg / build-l1-pg"
 	@echo "  make build-mysql / build-l1-mysql"
 	@echo "  make build-sqlite / build-l1-sqlite"
+	@echo "  make build-hiqlite / build-l1-hiqlite"
 	@echo ""
 	@echo -e "$(YELLOW)Quality:$(NC)"
 	@echo "  make test               - Run tests"
@@ -139,14 +146,14 @@ help:
 	@echo ""
 	@echo -e "$(YELLOW)Docker (Redis):$(NC)"
 	@echo "  make redis-up           - Start Redis 7 stack"
-	@echo "  make redis-down         - Stop containers (data volume preserved)"
-	@echo "  make redis-destroy      - Stop containers AND delete redis_data volume"
+	@echo "  make redis-down         - Stop containers (no data kept: persistence is off)"
+	@echo "  make redis-destroy      - Same as redis-down (the stack has no volume)"
 	@echo "  make redis-logs         - Follow service logs"
 	@echo "  make redis-ps           - Show service status"
 	@echo "  make redis-shell        - Open redis-cli shell"
 	@echo ""
 	@echo -e "$(YELLOW)Docker (PostgreSQL):$(NC)"
-	@echo "  make pg-up              - Start PostgreSQL 18 + pg-vacuum-cron stack"
+	@echo "  make pg-up              - Start PostgreSQL 18 stack"
 	@echo "  make pg-down            - Stop containers (data volume preserved)"
 	@echo "  make pg-destroy         - Stop containers AND delete pg_data volume"
 	@echo "  make pg-logs            - Follow service logs"
@@ -155,7 +162,7 @@ help:
 	@echo "  make pg-psql            - Open psql shell"
 	@echo ""
 	@echo -e "$(YELLOW)Docker (MySQL):$(NC)"
-	@echo "  make mysql-up           - Start MySQL 8 + mysql-optimize-cron stack"
+	@echo "  make mysql-up           - Start MySQL 8 stack"
 	@echo "  make mysql-down         - Stop containers (data volume preserved)"
 	@echo "  make mysql-destroy      - Stop containers AND delete mysql_data volume"
 	@echo "  make mysql-logs         - Follow service logs"
@@ -164,13 +171,20 @@ help:
 	@echo "  make mysql-shell        - Open mysql shell"
 	@echo ""
 	@echo -e "$(YELLOW)Docker (SQLite):$(NC)"
-	@echo "  make sqlite-up          - Start SQLite volume + sqlite-vacuum-cron sidecar"
+	@echo "  make sqlite-up          - Start SQLite volume stack"
 	@echo "  make sqlite-down        - Stop containers (data volume preserved)"
 	@echo "  make sqlite-destroy     - Stop containers AND delete sqlite_data volume"
 	@echo "  make sqlite-logs        - Follow service logs"
 	@echo "  make sqlite-ps          - Show service status"
 	@echo "  make sqlite-vacuum      - Run VACUUM + PRAGMA optimize manually (one-shot)"
 	@echo "  make sqlite-shell       - Open sqlite3 shell"
+	@echo ""
+	@echo -e "$(YELLOW)Docker (Hiqlite — embedded node in www-server):$(NC)"
+	@echo "  make hiqlite-up         - Start api-server + www-server (cache-l1-hiqlite)"
+	@echo "  make hiqlite-down       - Stop containers (data volume preserved)"
+	@echo "  make hiqlite-destroy    - Stop containers AND delete hiqlite_data volume"
+	@echo "  make hiqlite-logs       - Follow service logs"
+	@echo "  make hiqlite-ps         - Show service status"
 	@echo ""
 	@echo -e "$(YELLOW)Docker (L1 — Moka in-process, no external backend):$(NC)"
 	@echo "  make l1-up              - Start api-server + www-server (cache-l1)"
@@ -205,6 +219,8 @@ help:
 	@echo "  cache-l1-mysql  Moka L1 + MySQL L2     (two-tier)"
 	@echo "  cache-sqlite    SQLite only             (no external server required)"
 	@echo "  cache-l1-sqlite Moka L1 + SQLite L2    (two-tier)"
+	@echo "  cache-hiqlite   Hiqlite only            (embedded node, no external server)"
+	@echo "  cache-l1-hiqlite Moka L1 + Hiqlite L2  (two-tier)"
 
 # ── install ────────────────────────────────────────────────────────────────────
 
@@ -304,7 +320,7 @@ dev: install setup
 	$(CARGO_WATCH) \
 		--clear \
 		--delay $(WATCH_DELAY) \
-		--watch $(THIS_DIR)../../src \
+		--watch $(THIS_DIR)../../crates/axum-oidc-client/src \
 		--watch $(THIS_DIR)src \
 		--watch $(THIS_DIR)Cargo.toml \
 		--watch "$(ENV_FILE)" \
@@ -353,6 +369,14 @@ dev-sqlite:
 .PHONY: dev-l1-sqlite
 dev-l1-sqlite:
 	@$(MAKE) dev FEATURES=cache-l1-sqlite
+
+.PHONY: dev-hiqlite
+dev-hiqlite:
+	@$(MAKE) dev FEATURES=cache-hiqlite
+
+.PHONY: dev-l1-hiqlite
+dev-l1-hiqlite:
+	@$(MAKE) dev FEATURES=cache-l1-hiqlite
 
 # ── run ────────────────────────────────────────────────────────────────────────
 
@@ -407,6 +431,14 @@ run-sqlite:
 run-l1-sqlite:
 	@$(MAKE) run FEATURES=cache-l1-sqlite
 
+.PHONY: run-hiqlite
+run-hiqlite:
+	@$(MAKE) run FEATURES=cache-hiqlite
+
+.PHONY: run-l1-hiqlite
+run-l1-hiqlite:
+	@$(MAKE) run FEATURES=cache-l1-hiqlite
+
 # ── build ──────────────────────────────────────────────────────────────────────
 
 .PHONY: build
@@ -424,7 +456,7 @@ release:
 .PHONY: clean
 clean:
 	@echo -e "$(YELLOW)Cleaning www-server build artefacts…$(NC)"
-	@$(CARGO) clean $(MANIFEST)
+	@$(CARGO) clean $(MANIFEST) -p axum-www-server
 	@echo -e "$(GREEN)✓ Clean complete$(NC)"
 
 # ── Cache-specific build shortcuts ─────────────────────────────────────────────
@@ -465,6 +497,14 @@ build-sqlite:
 build-l1-sqlite:
 	@$(MAKE) build FEATURES=cache-l1-sqlite
 
+.PHONY: build-hiqlite
+build-hiqlite:
+	@$(MAKE) build FEATURES=cache-hiqlite
+
+.PHONY: build-l1-hiqlite
+build-l1-hiqlite:
+	@$(MAKE) build FEATURES=cache-l1-hiqlite
+
 # ── test ───────────────────────────────────────────────────────────────────────
 
 .PHONY: test
@@ -478,7 +518,7 @@ test-watch: install
 	@$(CARGO_WATCH) \
 		--clear \
 		--delay $(WATCH_DELAY) \
-		--watch $(THIS_DIR)../../src \
+		--watch $(THIS_DIR)../../crates/axum-oidc-client/src \
 		--watch $(THIS_DIR)src \
 		--watch $(THIS_DIR)Cargo.toml \
 		-x "test $(MANIFEST)"
@@ -581,13 +621,13 @@ redis-up:
 
 .PHONY: redis-down
 redis-down:
-	@echo -e "$(YELLOW)Stopping Redis stack (data volume preserved)…$(NC)"
+	@echo -e "$(YELLOW)Stopping Redis stack (no data kept: persistence is off)…$(NC)"
 	@docker compose -f $(COMPOSE_FILE_REDIS) down
 	@echo -e "$(GREEN)✓ Stack stopped$(NC)"
 
 .PHONY: redis-destroy
 redis-destroy:
-	@echo -e "$(RED)Destroying Redis stack AND redis_data volume…$(NC)"
+	@echo -e "$(RED)Destroying Redis stack…$(NC)"
 	@docker compose -f $(COMPOSE_FILE_REDIS) down --volumes
 	@echo -e "$(GREEN)✓ Stack and volumes removed$(NC)"
 
@@ -607,7 +647,7 @@ redis-shell:
 
 .PHONY: pg-up
 pg-up:
-	@echo -e "$(GREEN)Starting PostgreSQL 18 + pg-vacuum-cron stack…$(NC)"
+	@echo -e "$(GREEN)Starting PostgreSQL 18 stack…$(NC)"
 	@if [ -f "$(ENV_FILE)" ]; then \
 		docker compose --env-file "$(ENV_FILE)" -f $(COMPOSE_FILE) up -d --build; \
 	else \
@@ -643,7 +683,8 @@ pg-vacuum:
 		psql \
 			--username="$${POSTGRES_USER:-oidc_user}" \
 			--dbname="$${POSTGRES_DB:-oidc_cache}" \
-			--command="VACUUM ANALYZE oidc_cache; SELECT relname, n_dead_tup, n_live_tup, last_vacuum, last_analyze FROM pg_stat_user_tables WHERE relname = 'oidc_cache';"
+			--command="VACUUM ANALYZE oidc_cache;" \
+			--command="SELECT relname, n_dead_tup, n_live_tup, last_vacuum, last_analyze FROM pg_stat_user_tables WHERE relname = 'oidc_cache';"
 	@echo -e "$(GREEN)✓ VACUUM ANALYZE complete$(NC)"
 
 .PHONY: pg-psql
@@ -657,7 +698,7 @@ pg-psql:
 
 .PHONY: mysql-up
 mysql-up:
-	@echo -e "$(GREEN)Starting MySQL 8 + mysql-optimize-cron stack…$(NC)"
+	@echo -e "$(GREEN)Starting MySQL 8 stack…$(NC)"
 	@if [ -f "$(ENV_FILE)" ]; then \
 		docker compose --env-file "$(ENV_FILE)" -f $(COMPOSE_FILE_MYSQL) up -d --build; \
 	else \
@@ -709,7 +750,7 @@ mysql-shell:
 
 .PHONY: sqlite-up
 sqlite-up:
-	@echo -e "$(GREEN)Starting SQLite volume + sqlite-vacuum-cron stack…$(NC)"
+	@echo -e "$(GREEN)Starting SQLite volume stack…$(NC)"
 	@if [ -f "$(ENV_FILE)" ]; then \
 		docker compose --env-file "$(ENV_FILE)" -f $(COMPOSE_FILE_SQLITE) up -d --build; \
 	else \
@@ -742,11 +783,46 @@ sqlite-ps:
 .PHONY: sqlite-vacuum
 sqlite-vacuum:
 	@echo -e "$(BLUE)Running manual VACUUM + PRAGMA optimize on SQLite database…$(NC)"
-	@docker compose -f $(COMPOSE_FILE_SQLITE) exec sqlite-vacuum-cron \
-		su-exec cronuser /usr/local/bin/vacuum.sh
+	@docker compose -f $(COMPOSE_FILE_SQLITE) run --rm sqlite-tools \
+		sqlite3 /data/oidc_cache.db \
+		"VACUUM; PRAGMA optimize; SELECT 'page_count', page_count FROM pragma_page_count; SELECT 'freelist_count', freelist_count FROM pragma_freelist_count;"
 	@echo -e "$(GREEN)✓ VACUUM + PRAGMA optimize complete$(NC)"
 
 .PHONY: sqlite-shell
 sqlite-shell:
 	@docker compose -f $(COMPOSE_FILE_SQLITE) run --rm sqlite-tools \
 		sqlite3 /data/oidc_cache.db
+
+# ── Docker / Hiqlite (embedded node in www-server, no database container) ─────
+
+.PHONY: hiqlite-up
+hiqlite-up:
+	@echo -e "$(GREEN)Starting Hiqlite stack (api-server + www-server with an embedded Hiqlite node)…$(NC)"
+	@if [ -f "$(ENV_FILE)" ]; then \
+		docker compose --env-file "$(ENV_FILE)" -f $(COMPOSE_FILE_HIQLITE) up -d --build; \
+	else \
+		docker compose -f $(COMPOSE_FILE_HIQLITE) up -d --build; \
+	fi
+	@echo -e "$(GREEN)✓ Stack started. www-server available on port $${WWW_PORT:-8080}$(NC)"
+	@echo -e "$(YELLOW)  HIQLITE_SECRET_API / HIQLITE_SECRET_RAFT must be set in $(ENV_FILE)$(NC)"
+	@echo -e "$(YELLOW)  Run 'make hiqlite-logs' to follow service logs$(NC)"
+
+.PHONY: hiqlite-down
+hiqlite-down:
+	@echo -e "$(YELLOW)Stopping Hiqlite stack (data volume preserved)…$(NC)"
+	@docker compose -f $(COMPOSE_FILE_HIQLITE) down
+	@echo -e "$(GREEN)✓ Stack stopped$(NC)"
+
+.PHONY: hiqlite-destroy
+hiqlite-destroy:
+	@echo -e "$(RED)Destroying Hiqlite stack AND hiqlite_data volume…$(NC)"
+	@docker compose -f $(COMPOSE_FILE_HIQLITE) down --volumes
+	@echo -e "$(GREEN)✓ Stack and volumes removed$(NC)"
+
+.PHONY: hiqlite-logs
+hiqlite-logs:
+	@docker compose -f $(COMPOSE_FILE_HIQLITE) logs --follow
+
+.PHONY: hiqlite-ps
+hiqlite-ps:
+	@docker compose -f $(COMPOSE_FILE_HIQLITE) ps

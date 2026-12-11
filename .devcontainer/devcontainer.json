@@ -9,13 +9,24 @@
     //   - Docker-outside-of-Docker (host Docker socket mounted read-write)
     //   - Security: non-root user, read-only workspace, secret scanning
     "name": "AxumOidcClient",
-    // ── Build ─────────────────────────────────────────────────────────────────
-    "build": {
-        "dockerfile": "Dockerfile",
-        "args": {
-            "BASE_IMAGE": "mcr.microsoft.com/devcontainers/rust:1-trixie"
-        },
-        "cacheFrom": "mcr.microsoft.com/devcontainers/rust:1-trixie"
+    // ── Compose ───────────────────────────────────────────────────────────────
+    // The devcontainer CLI starts this stack on the host daemon, so the bind
+    // mounts in compose.yaml resolve against host paths. `app` is this
+    // container; `rauthy` is the local OIDC provider.
+    "dockerComposeFile": "compose.yaml",
+    "service": "app",
+    "workspaceFolder": "/workspaces/axum-oidc-client",
+    "shutdownAction": "stopCompose",
+    // 8080 (the example www-server) is published by compose.yaml instead of forwarded, so it
+    // also works in editors without `forwardPorts` support (Zed).
+    "forwardPorts": [
+        "rauthy:8443"
+    ],
+    "portsAttributes": {
+        "8443": {
+            "label": "Rauthy OIDC (self-signed TLS)",
+            "onAutoForward": "notify"
+        }
     },
     // ── Devcontainer features ─────────────────────────────────────────────────
     // Features are installed by the devcontainer CLI on top of the image,
@@ -39,21 +50,11 @@
             "dockerDashComposeVersion": "v2"
         }
     },
-    // ── Runtime options ───────────────────────────────────────────────────────
-    "runArgs": [
-        // Allow ptrace-based debuggers (lldb, gdb) inside the container.
-        "--cap-add=SYS_PTRACE",
-        "--security-opt",
-        "seccomp=unconfined",
-        // Give the container a meaningful hostname.
-        "--hostname",
-        "oidc-client-dev"
-    ],
     // ── Mounts ────────────────────────────────────────────────────────────────
     "mounts": [
-      "source=${localEnv:SSH_AUTH_SOCK},target=/ssh-agent,type=bind",
-      "source=${localEnv:HOME}/.gitconfig,target=/home/vscode/.gitconfig,type=bind,readonly",
-      "source=${localEnv:HOME}/.ssh,target=/home/vscode/.ssh,type=bind,readonly"
+        "source=${localEnv:SSH_AUTH_SOCK},target=/ssh-agent,type=bind",
+        "source=${localEnv:HOME}/.gitconfig,target=/home/vscode/.gitconfig,type=bind,readonly",
+        "source=${localEnv:HOME}/.ssh,target=/home/vscode/.ssh,type=bind,readonly"
     ],
     // ── Non-root user ─────────────────────────────────────────────────────────
     // The base image creates a `vscode` user (UID 1000). Running as non-root

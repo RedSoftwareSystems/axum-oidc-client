@@ -1,0 +1,54 @@
+[package]
+name = "oidc-session-sqlx-cache"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "SQL cache (PostgreSQL, MySQL, SQLite via sqlx) for OIDC sessions and PKCE verifiers (AuthCache implementation) for axum-oidc-client"
+repository = "https://github.com/RedSoftwareSystems/axum-oidc-client"
+readme = "README.md"
+keywords = ["oidc", "oauth2", "session", "cache", "axum"]
+categories = ["authentication", "web-programming"]
+
+[features]
+# Select the database driver(s). Enable exactly one for production; several
+# may be enabled together for tests.
+postgres = ["driver", "sqlx?/postgres"]
+mysql = ["driver", "sqlx?/mysql"]
+sqlite = ["driver", "sqlx?/sqlite"]
+# Internal: the dependencies shared by every driver. Without a driver the crate
+# is empty and pulls in nothing.
+driver = [
+    "dep:oidc-session-core",
+    "dep:sqlx",
+    "dep:tokio",
+    "dep:tokio-util",
+    "dep:futures-util",
+    "dep:time",
+    "dep:tracing",
+    "dep:serde_json",
+]
+
+[dependencies]
+oidc-session-core = { workspace = true, optional = true }
+# The runtime is always tokio; the driver is selected per feature. No default
+# features: the crate uses plain queries (no macros, migrations, `Any` or JSON).
+sqlx = { version = "0.9", default-features = false, optional = true, features = ["runtime-tokio"] }
+tokio = { workspace = true, optional = true, features = ["sync", "time", "rt", "macros"] }
+tokio-util = { workspace = true, optional = true, features = ["rt"] }
+futures-util = { workspace = true, optional = true }
+time = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+
+[dev-dependencies]
+oidc-session-moka-cache = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+# Disposable Postgres/MySQL containers for the ignored tests.
+# `testcontainers-modules` 0.15 depends on `testcontainers` 0.27, so pin both
+# to the same minor version to avoid two copies of the crate.
+tempfile = { workspace = true }
+testcontainers = "0.27"
+testcontainers-modules = { version = "0.15", features = ["postgres", "mysql"] }
+
+[lints]
+workspace = true

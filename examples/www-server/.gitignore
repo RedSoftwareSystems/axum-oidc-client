@@ -29,7 +29,6 @@
 
 # Build artifacts
 target/
-Cargo.lock
 
 # Logs
 *.log

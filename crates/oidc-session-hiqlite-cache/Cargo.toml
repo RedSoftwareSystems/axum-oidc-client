@@ -1,0 +1,38 @@
+[package]
+name = "oidc-session-hiqlite-cache"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Hiqlite (Raft-replicated SQLite) cache for OIDC sessions and PKCE verifiers (AuthCache implementation) for axum-oidc-client"
+repository = "https://github.com/RedSoftwareSystems/axum-oidc-client"
+readme = "README.md"
+keywords = ["oidc", "oauth2", "session", "cache", "axum"]
+categories = ["authentication", "web-programming"]
+
+[features]
+default = ["auto-heal"]
+# After an unclean stop (`kill -9`, a crash, a container killed on timeout), the
+# node deletes its SQLite file and rebuilds it from the latest snapshot and the
+# Raft log. Without it, Hiqlite refuses to start ("Lock file already exists")
+# until someone intervenes. A Hiqlite default; no extra dependencies.
+auto-heal = ["hiqlite/auto-heal"]
+
+[dependencies]
+oidc-session-core = { workspace = true }
+# Only the SQLite state machine is used (no K/V cache layer, no dashboard/S3).
+hiqlite = { workspace = true, features = ["sqlite", "ring"] }
+tokio = { workspace = true, features = ["sync", "time", "rt", "macros"] }
+tokio-util = { workspace = true, features = ["rt"] }
+futures-util = { workspace = true }
+time = { workspace = true }
+tracing = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+oidc-session-moka-cache = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+tempfile = { workspace = true }
+time = { workspace = true }
+
+[lints]
+workspace = true

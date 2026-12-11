@@ -5,7 +5,7 @@
 
 use axum::response::Html;
 use axum_oidc_client::auth_session::AuthSession;
-use chrono::Local;
+use time::OffsetDateTime;
 
 /// Token info route handler.
 ///
@@ -50,14 +50,17 @@ use chrono::Local;
 /// - Link to return to home page
 pub async fn tokeninfo(session: AuthSession) -> Html<String> {
     let token_type = &session.token_type;
-    let now = Local::now();
+    let now = OffsetDateTime::now_utc();
     let expires = session
         .expires
         .map(|e| e.to_string())
         .unwrap_or_else(|| "(no expiry)".to_string());
     let scope = session.scope.as_deref().unwrap_or("(none)");
     let access_token_session = &session.access_token;
-    let id_token = &session.id_token;
+    let id_token = session
+        .id_token
+        .as_deref()
+        .unwrap_or("(none — provider issued no ID token)");
 
     Html(format!(
         r#"

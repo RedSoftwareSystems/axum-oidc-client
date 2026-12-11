@@ -13,7 +13,8 @@
 //! Call [`Args::parse_and_load`] instead of [`clap::Parser::parse`].  It will:
 //!
 //! 1. Inspect `DOTENV_FILE` in the process environment.
-//! 2. Fall back to `.env.local`, then `.env`.
+//! 2. Fall back to `../.env.local` (the shared `examples/.env.local` when run from
+//!    `examples/www-server`), then `.env.local`, then `.env`.
 //! 3. Load the first file found, making its keys available as environment
 //!    variables before clap parses `Args`.
 //!
@@ -62,6 +63,8 @@
 //! | `cache-l1-mysql` | all of `cache-l1` above + all of `cache-mysql` above                        |
 //! | `cache-sqlite`   | `--sqlite-url`, `--sqlite-max-connections`, `--sqlite-cleanup-interval-sec`  |
 //! | `cache-l1-sqlite`| all of `cache-l1` above + all of `cache-sqlite` above                       |
+//! | `cache-hiqlite`  | `--hiqlite-data-dir`, `--hiqlite-node-id`, `--hiqlite-api-addr`, `--hiqlite-raft-addr`, `--hiqlite-secret-api`, `--hiqlite-secret-raft`, `--hiqlite-session-ttl-sec`, `--hiqlite-cleanup-interval-sec` |
+//! | `cache-l1-hiqlite`| all of `cache-l1` above + all of `cache-hiqlite` above + `--hiqlite-l1-ttl-sec` |
 
 use axum_oidc_client::authentication::{
     CodeChallengeMethod, OAuthConfiguration, builder::OAuthConfigurationBuilder,
@@ -114,8 +117,8 @@ pub struct Args {
     /// resolved, so any key defined inside it acts as a fallback for the
     /// corresponding CLI flag.
     ///
-    /// If omitted the loader tries `.env.local` and then `.env` in the current
-    /// working directory.
+    /// If omitted the loader tries `../.env.local`, then `.env.local` and `.env`
+    /// in the current working directory.
     #[arg(
         long,
         env = "DOTENV_FILE",
@@ -184,6 +187,17 @@ pub struct Args {
     #[arg(long, env = "POST_LOGOUT_REDIRECT_URI")]
     pub post_logout_redirect_uri: Option<String>,
 
+    /// Absolute URI registered with the provider for the OIDC logout round-trip.
+    ///
+    /// When set, it is sent to the provider as `post_logout_redirect_uri` (so it
+    /// must be registered there, e.g. `http://localhost:8080/auth/logout/callback`),
+    /// the provider redirects here after logout, and the custom `?redirect=`
+    /// path is carried in the `state` parameter. When unset, the provider gets
+    /// `POST_LOGOUT_REDIRECT_URI` and a custom path only applies to the local
+    /// logout fallback.
+    #[arg(long, env = "OAUTH_LOGOUT_CALLBACK_URI")]
+    pub logout_callback_uri: Option<String>,
+
     // ── Credentials ───────────────────────────────────────────────────────────
     /// OAuth2 client ID.
     #[arg(long, env = "OAUTH_CLIENT_ID")]
@@ -203,6 +217,12 @@ pub struct Args {
     #[arg(long)]
     pub audience: Option<String>,
 
+    /// Extra authorization-request parameters, as `key=value` pairs joined by
+    /// `&` (e.g. `access_type=offline&prompt=consent` for Google refresh
+    /// tokens).
+    #[arg(long, env = "OAUTH_EXTRA_AUTH_PARAMS")]
+    pub extra_auth_params: Option<String>,
+
     // ── URIs & keys ───────────────────────────────────────────────────────────
     /// OAuth2 redirect (callback) URI.
     #[arg(
@@ -212,8 +232,9 @@ pub struct Args {
     )]
     pub redirect_uri: String,
 
-    /// Private cookie key for session encryption.
-    #[arg(long, env = "PRIVATE_COOKIE_KEY", default_value = "private_cookie_key")]
+    /// Private cookie key for session encryption (required, at least 32 bytes;
+    /// generate one with `openssl rand -base64 64`).
+    #[arg(long, env = "PRIVATE_COOKIE_KEY")]
     pub private_cookie_key: String,
 
     /// OAuth2 scopes (comma-separated).
@@ -237,6 +258,12 @@ pub struct Args {
     /// so it applies to both the discovery fetch and subsequent token calls.
     #[arg(long, env = "CUSTOM_CA_CERT")]
     pub custom_ca_cert: Option<String>,
+
+    /// Disable TLS certificate verification for the OIDC issuer.
+    ///
+    /// Dev-only. Also enabled by `DANGER_ACCEPT_INVALID_CERTS=true`.
+    #[arg(long)]
+    pub danger_accept_invalid_certs: bool,
 
     /// PKCE code challenge method (`S256` or `plain`).
     ///
@@ -304,8 +331,8 @@ pub struct Args {
 
     /// Time-to-live for Moka L1 cache entries (seconds).
     ///
-    /// Should match or slightly exceed the L2 TTL so that stale L1 hits never
-    /// shadow a fresher L2 entry for too long.
+    /// Keep this at or below the L2 TTL: a longer L1 TTL lets a stale L1 entry
+    /// shadow a fresher L2 entry for longer.
     #[cfg(feature = "cache-l1")]
     #[arg(
         long,
@@ -467,6 +494,101 @@ pub struct Args {
         help = "Moka L1 TTL in seconds when used in front of SQLite [cache-l1-sqlite]"
     )]
     pub sqlite_l1_ttl_sec: u64,
+
+    // ── L2 cache: Hiqlite ─────────────────────────────────────────────────────
+    /// Directory for the embedded Hiqlite node's Raft log, snapshots and
+    /// SQLite database. Created if it does not exist.
+    #[cfg(feature = "cache-hiqlite")]
+    #[arg(
+        long,
+        env = "HIQLITE_DATA_DIR",
+        default_value = "/tmp/oidc_hiqlite",
+        help = "Hiqlite data directory [cache-hiqlite / cache-l1-hiqlite]"
+    )]
+    pub hiqlite_data_dir: String,
+
+    /// Raft id of this node. The example runs a single node, which must be 1.
+    #[cfg(feature = "cache-hiqlite")]
+    #[arg(
+        long,
+        env = "HIQLITE_NODE_ID",
+        default_value = "1",
+        help = "Hiqlite node id [cache-hiqlite / cache-l1-hiqlite]"
+    )]
+    pub hiqlite_node_id: u64,
+
+    /// `host:port` of the node's API server. A single node only talks to
+    /// itself, so the default listens on loopback.
+    #[cfg(feature = "cache-hiqlite")]
+    #[arg(
+        long,
+        env = "HIQLITE_API_ADDR",
+        default_value = "127.0.0.1:8210",
+        help = "Hiqlite API address host:port [cache-hiqlite / cache-l1-hiqlite]"
+    )]
+    pub hiqlite_api_addr: String,
+
+    /// `host:port` of the node's Raft server.
+    #[cfg(feature = "cache-hiqlite")]
+    #[arg(
+        long,
+        env = "HIQLITE_RAFT_ADDR",
+        default_value = "127.0.0.1:8211",
+        help = "Hiqlite Raft address host:port [cache-hiqlite / cache-l1-hiqlite]"
+    )]
+    pub hiqlite_raft_addr: String,
+
+    /// Secret for the node's API server (at least 16 characters). No default:
+    /// like the cookie key, it must be supplied.
+    #[cfg(feature = "cache-hiqlite")]
+    #[arg(
+        long,
+        env = "HIQLITE_SECRET_API",
+        hide_env_values = true,
+        help = "Hiqlite API secret, at least 16 characters [cache-hiqlite / cache-l1-hiqlite]"
+    )]
+    pub hiqlite_secret_api: String,
+
+    /// Secret for the node's Raft server (at least 16 characters).
+    #[cfg(feature = "cache-hiqlite")]
+    #[arg(
+        long,
+        env = "HIQLITE_SECRET_RAFT",
+        hide_env_values = true,
+        help = "Hiqlite Raft secret, at least 16 characters [cache-hiqlite / cache-l1-hiqlite]"
+    )]
+    pub hiqlite_secret_raft: String,
+
+    /// Lifetime (seconds) of a newly stored session; activity extends it.
+    #[cfg(feature = "cache-hiqlite")]
+    #[arg(
+        long,
+        env = "HIQLITE_SESSION_TTL_SEC",
+        default_value = "3600",
+        help = "Hiqlite session TTL in seconds [cache-hiqlite / cache-l1-hiqlite]"
+    )]
+    pub hiqlite_session_ttl_sec: i64,
+
+    /// How often (seconds) expired rows are swept from the cache table.
+    #[cfg(feature = "cache-hiqlite")]
+    #[arg(
+        long,
+        env = "HIQLITE_CLEANUP_INTERVAL_SEC",
+        default_value = "300",
+        help = "Hiqlite cache cleanup interval in seconds [cache-hiqlite / cache-l1-hiqlite]"
+    )]
+    pub hiqlite_cleanup_interval_sec: u64,
+
+    /// TTL (seconds) for the Moka L1 layer when used in front of Hiqlite.
+    #[cfg(feature = "cache-l1")]
+    #[cfg(feature = "cache-hiqlite")]
+    #[arg(
+        long,
+        env = "HIQLITE_L1_TTL_SEC",
+        default_value = "1800",
+        help = "Moka L1 TTL in seconds when used in front of Hiqlite [cache-l1-hiqlite]"
+    )]
+    pub hiqlite_l1_ttl_sec: u64,
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -489,8 +611,10 @@ fn parse_code_challenge_method(s: &str) -> Result<CodeChallengeMethod, String> {
 ///
 /// Search order:
 /// 1. `DOTENV_FILE` already set in the OS environment (shell-provided).
-/// 2. `.env.local` in the current working directory.
-/// 3. `.env` in the current working directory.
+/// 2. `../.env.local` — the shared `examples/.env.local` when run from
+///    `examples/www-server` (same as `api-server`).
+/// 3. `.env.local` in the current working directory.
+/// 4. `.env` in the current working directory.
 ///
 /// Only the first candidate that exists on disk is loaded.
 ///
@@ -498,20 +622,20 @@ fn parse_code_challenge_method(s: &str) -> Result<CodeChallengeMethod, String> {
 ///
 /// `Some(path)` of the file that was loaded, or `None` if no file was found.
 pub fn load_dotenv() -> Option<PathBuf> {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(custom) = env::var("DOTENV_FILE") {
-        candidates.push(PathBuf::from(custom));
-    }
-    candidates.push(PathBuf::from(".env.local"));
-    candidates.push(PathBuf::from(".env"));
-
-    for path in candidates {
+    for path in dotenv_candidates(env::var("DOTENV_FILE").ok()) {
         if path.exists() {
-            let _ = dotenv::from_path(&path);
+            let _ = dotenvy::from_path(&path);
             return Some(path);
         }
     }
     None
+}
+
+/// The dotenv files [`load_dotenv`] tries, in order.
+fn dotenv_candidates(custom: Option<String>) -> Vec<PathBuf> {
+    let mut candidates: Vec<PathBuf> = custom.into_iter().map(PathBuf::from).collect();
+    candidates.extend(["../.env.local", ".env.local", ".env"].map(PathBuf::from));
+    candidates
 }
 
 // ── impl Args ─────────────────────────────────────────────────────────────────
@@ -529,8 +653,9 @@ impl Args {
     /// # Resolution order
     ///
     /// 1. `DOTENV_FILE` in the current OS environment (shell-set).
-    /// 2. `.env.local` in the current working directory.
-    /// 3. `.env` in the current working directory.
+    /// 2. `../.env.local` (the shared `examples/.env.local`).
+    /// 3. `.env.local` in the current working directory.
+    /// 4. `.env` in the current working directory.
     ///
     /// The first file found is loaded; subsequent candidates are ignored.
     ///
@@ -556,6 +681,12 @@ impl Args {
             .filter(|value| !value.trim().is_empty())
             .or_else(|| Self::env_non_empty("WWW_OAUTH_AUDIENCE"))
             .or_else(|| Self::env_non_empty("OAUTH_AUDIENCE"))
+    }
+
+    fn resolved_danger_accept_invalid_certs(&self) -> bool {
+        self.danger_accept_invalid_certs
+            || Self::env_non_empty("DANGER_ACCEPT_INVALID_CERTS")
+                .is_some_and(|value| value.eq_ignore_ascii_case("true"))
     }
 
     /// Build an [`OAuthConfiguration`] from the parsed arguments.
@@ -589,6 +720,11 @@ impl Args {
             b = b.with_custom_ca_cert(ca);
         }
 
+        // ── Disable TLS verification (dev only) ──────────────────────────────
+        if self.resolved_danger_accept_invalid_certs() {
+            b = b.with_danger_accept_invalid_certs(true);
+        }
+
         // ── OIDC autodiscovery ───────────────────────────────────────────────
         if let Some(issuer) = self.issuer.as_deref() {
             b = b
@@ -611,20 +747,37 @@ impl Args {
         b = b
             .with_post_logout_redirect_uri(self.post_logout_redirect_uri.as_deref().unwrap_or("/"));
 
+        if let Some(uri) = self.logout_callback_uri.as_deref() {
+            b = b.with_logout_callback_uri(uri);
+        }
+
         // ── Credentials & static settings ────────────────────────────────────
+        // No `token_max_age`: tokens are refreshed when the provider's own
+        // `expires_in` runs out. Forcing an earlier refresh logs users out on
+        // providers that reject a refresh token before a point in its life
+        // (Rauthy >= 0.38.1: 70 % of the access token lifetime).
         b = b
             .with_client_id(&self.client_id)
             .with_client_secret(&self.client_secret)
             .with_private_cookie_key(&self.private_cookie_key)
             .with_redirect_uri(&self.redirect_uri)
-            .with_session_max_age(30)
-            .with_token_max_age(1)
+            .with_session_max_age(1800)
             .with_scopes(self.scopes.iter().map(String::as_str).collect())
             .with_code_challenge_method(self.code_challenge_method.clone())
             .with_base_path(&self.base_path);
 
         if let Some(audience) = self.resolved_audience() {
             b = b.with_audience(&audience);
+        }
+
+        if let Some(raw) = self.extra_auth_params.as_deref() {
+            let params = parse_extra_auth_params(raw)?;
+            b = b.with_extra_auth_params(
+                params
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v.as_str()))
+                    .collect(),
+            );
         }
 
         b.build()
@@ -650,13 +803,16 @@ impl Args {
             "OAUTH_CLIENT_SECRET",
             "WWW_OAUTH_AUDIENCE",
             "OAUTH_AUDIENCE",
+            "OAUTH_EXTRA_AUTH_PARAMS",
             "OAUTH_AUTHORIZATION_ENDPOINT",
             "OAUTH_TOKEN_ENDPOINT",
             "OAUTH_END_SESSION_ENDPOINT",
             "OAUTH_REDIRECT_URI",
             "POST_LOGOUT_REDIRECT_URI",
+            "OAUTH_LOGOUT_CALLBACK_URI",
             "PRIVATE_COOKIE_KEY",
             "CUSTOM_CA_CERT",
+            "DANGER_ACCEPT_INVALID_CERTS",
             "OAUTH_BASE_PATH",
             "OAUTH_SCOPES",
             "CODE_CHALLENGE_METHOD",
@@ -735,6 +891,29 @@ impl Args {
             sources.push("SQLITE_L1_TTL_SEC".to_string());
         }
 
+        // ── Cache: Hiqlite ────────────────────────────────────────────────
+        #[cfg(feature = "cache-hiqlite")]
+        for var in &[
+            "HIQLITE_DATA_DIR",
+            "HIQLITE_NODE_ID",
+            "HIQLITE_API_ADDR",
+            "HIQLITE_RAFT_ADDR",
+            "HIQLITE_SECRET_API",
+            "HIQLITE_SECRET_RAFT",
+            "HIQLITE_SESSION_TTL_SEC",
+            "HIQLITE_CLEANUP_INTERVAL_SEC",
+        ] {
+            if env::var(var).is_ok() {
+                sources.push(var.to_string());
+            }
+        }
+
+        // ── Cache: Moka L1 + Hiqlite ──────────────────────────────────────
+        #[cfg(all(feature = "cache-l1", feature = "cache-hiqlite"))]
+        if env::var("HIQLITE_L1_TTL_SEC").is_ok() {
+            sources.push("HIQLITE_L1_TTL_SEC".to_string());
+        }
+
         sources
     }
 
@@ -794,6 +973,9 @@ impl Args {
         if let Some(ref post_logout) = self.post_logout_redirect_uri {
             println!("  - Post Logout Redirect: {}", post_logout);
         }
+        if let Some(callback) = self.logout_callback_uri.as_deref() {
+            println!("  - Logout Callback: {}", callback);
+        }
         println!("  - Client ID: {}", self.client_id);
         println!("  - Redirect URI: {}", self.redirect_uri);
         println!("  - Base Path: {}", self.base_path);
@@ -818,6 +1000,7 @@ impl Args {
     pub fn print_cache_config(&self) {
         // ── Mode banner ───────────────────────────────────────────────────
         #[cfg(all(
+            not(feature = "cache-hiqlite"),
             feature = "cache-l1",
             feature = "cache-l2",
             not(feature = "cache-pg"),
@@ -827,6 +1010,7 @@ impl Args {
         println!("\n🗄️  Cache: Two-tier (Moka L1 + Redis L2)");
 
         #[cfg(all(
+            not(feature = "cache-hiqlite"),
             feature = "cache-l1",
             not(feature = "cache-l2"),
             not(feature = "cache-pg"),
@@ -836,6 +1020,7 @@ impl Args {
         println!("\n🗄️  Cache: L1-only (Moka in-process, no external backend)");
 
         #[cfg(all(
+            not(feature = "cache-hiqlite"),
             feature = "cache-l2",
             not(feature = "cache-l1"),
             not(feature = "cache-pg"),
@@ -845,6 +1030,7 @@ impl Args {
         println!("\n🗄️  Cache: L2-only (Redis)");
 
         #[cfg(all(
+            not(feature = "cache-hiqlite"),
             feature = "cache-pg",
             feature = "cache-l1",
             not(feature = "cache-mysql"),
@@ -853,6 +1039,7 @@ impl Args {
         println!("\n🗄️  Cache: Two-tier (Moka L1 + PostgreSQL L2)");
 
         #[cfg(all(
+            not(feature = "cache-hiqlite"),
             feature = "cache-pg",
             not(feature = "cache-l1"),
             not(feature = "cache-mysql"),
@@ -861,6 +1048,7 @@ impl Args {
         println!("\n🗄️  Cache: PostgreSQL-only (no in-process L1 layer)");
 
         #[cfg(all(
+            not(feature = "cache-hiqlite"),
             feature = "cache-mysql",
             feature = "cache-l1",
             not(feature = "cache-pg"),
@@ -869,6 +1057,7 @@ impl Args {
         println!("\n🗄️  Cache: Two-tier (Moka L1 + MySQL L2)");
 
         #[cfg(all(
+            not(feature = "cache-hiqlite"),
             feature = "cache-mysql",
             not(feature = "cache-l1"),
             not(feature = "cache-pg"),
@@ -877,6 +1066,7 @@ impl Args {
         println!("\n🗄️  Cache: MySQL-only (no in-process L1 layer)");
 
         #[cfg(all(
+            not(feature = "cache-hiqlite"),
             feature = "cache-sqlite",
             feature = "cache-l1",
             not(feature = "cache-pg"),
@@ -885,6 +1075,7 @@ impl Args {
         println!("\n🗄️  Cache: Two-tier (Moka L1 + SQLite L2)");
 
         #[cfg(all(
+            not(feature = "cache-hiqlite"),
             feature = "cache-sqlite",
             not(feature = "cache-l1"),
             not(feature = "cache-pg"),
@@ -894,6 +1085,7 @@ impl Args {
 
         // ── Redis settings ────────────────────────────────────────────────
         #[cfg(all(
+            not(feature = "cache-hiqlite"),
             feature = "cache-l2",
             not(feature = "cache-pg"),
             not(feature = "cache-mysql"),
@@ -906,6 +1098,7 @@ impl Args {
 
         // ── Moka L1 settings (Redis or standalone) ────────────────────────
         #[cfg(all(
+            not(feature = "cache-hiqlite"),
             feature = "cache-l1",
             not(feature = "cache-pg"),
             not(feature = "cache-mysql"),
@@ -922,6 +1115,7 @@ impl Args {
 
         // ── PostgreSQL settings ───────────────────────────────────────────
         #[cfg(all(
+            not(feature = "cache-hiqlite"),
             feature = "cache-pg",
             not(feature = "cache-mysql"),
             not(feature = "cache-sqlite"),
@@ -934,6 +1128,7 @@ impl Args {
 
         // ── Moka L1 settings (PostgreSQL two-tier) ────────────────────────
         #[cfg(all(
+            not(feature = "cache-hiqlite"),
             feature = "cache-l1",
             feature = "cache-pg",
             not(feature = "cache-mysql"),
@@ -950,6 +1145,7 @@ impl Args {
 
         // ── MySQL settings ────────────────────────────────────────────────
         #[cfg(all(
+            not(feature = "cache-hiqlite"),
             feature = "cache-mysql",
             not(feature = "cache-pg"),
             not(feature = "cache-sqlite"),
@@ -965,6 +1161,7 @@ impl Args {
 
         // ── Moka L1 settings (MySQL two-tier) ─────────────────────────────
         #[cfg(all(
+            not(feature = "cache-hiqlite"),
             feature = "cache-l1",
             feature = "cache-mysql",
             not(feature = "cache-pg"),
@@ -981,6 +1178,7 @@ impl Args {
 
         // ── SQLite settings ───────────────────────────────────────────────
         #[cfg(all(
+            not(feature = "cache-hiqlite"),
             feature = "cache-sqlite",
             not(feature = "cache-pg"),
             not(feature = "cache-mysql"),
@@ -999,6 +1197,7 @@ impl Args {
 
         // ── Moka L1 settings (SQLite two-tier) ────────────────────────────
         #[cfg(all(
+            not(feature = "cache-hiqlite"),
             feature = "cache-l1",
             feature = "cache-sqlite",
             not(feature = "cache-pg"),
@@ -1012,5 +1211,146 @@ impl Args {
                 None => println!("  - L1 Time-to-Idle: disabled"),
             }
         }
+
+        // ── Hiqlite ───────────────────────────────────────────────────────
+        #[cfg(all(feature = "cache-hiqlite", feature = "cache-l1"))]
+        println!("\n🗄️  Cache: Two-tier (Moka L1 + Hiqlite L2)");
+
+        #[cfg(all(feature = "cache-hiqlite", not(feature = "cache-l1")))]
+        println!("\n🗄️  Cache: Hiqlite-only (no in-process L1 layer)");
+
+        #[cfg(feature = "cache-hiqlite")]
+        {
+            println!("  - Hiqlite Data Dir: {}", self.hiqlite_data_dir);
+            println!("  - Hiqlite Node: {}", self.hiqlite_node_id);
+            println!("  - Hiqlite API Address: {}", self.hiqlite_api_addr);
+            println!("  - Hiqlite Raft Address: {}", self.hiqlite_raft_addr);
+            println!("  - Hiqlite Session TTL: {}s", self.hiqlite_session_ttl_sec);
+            println!(
+                "  - Hiqlite Cleanup Interval: {}s",
+                self.hiqlite_cleanup_interval_sec
+            );
+        }
+
+        #[cfg(all(feature = "cache-hiqlite", feature = "cache-l1"))]
+        {
+            println!("  - L1 Max Capacity: {} entries", self.l1_max_capacity);
+            println!("  - L1 TTL (Hiqlite): {}s", self.hiqlite_l1_ttl_sec);
+            match self.l1_time_to_idle_sec {
+                Some(tti) => println!("  - L1 Time-to-Idle: {}s", tti),
+                None => println!("  - L1 Time-to-Idle: disabled"),
+            }
+        }
+    }
+}
+
+/// Parse `key=value&key2=value2` into pairs.
+fn parse_extra_auth_params(raw: &str) -> Result<Vec<(String, String)>, String> {
+    raw.split('&')
+        .filter(|pair| !pair.trim().is_empty())
+        .map(|pair| {
+            pair.split_once('=')
+                .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+                .ok_or_else(|| format!("OAUTH_EXTRA_AUTH_PARAMS: expected key=value, got '{pair}'"))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dotenv_candidates_prefer_the_custom_file_then_the_shared_examples_file() {
+        assert_eq!(
+            dotenv_candidates(Some("custom.env".to_string())),
+            ["custom.env", "../.env.local", ".env.local", ".env"].map(PathBuf::from)
+        );
+        assert_eq!(
+            dotenv_candidates(None),
+            ["../.env.local", ".env.local", ".env"].map(PathBuf::from)
+        );
+    }
+
+    const KEY: &str = "www-server-test-cookie-key-at-least-32-bytes";
+
+    fn args(extra: &[&str]) -> Result<Args, clap::Error> {
+        let mut argv = vec![
+            "www-server",
+            "--client-id",
+            "client",
+            "--client-secret",
+            "secret",
+            "--authorization-endpoint",
+            "https://idp.example.com/authorize",
+            "--token-endpoint",
+            "https://idp.example.com/token",
+            "--end-session-endpoint",
+            "https://idp.example.com/logout",
+        ];
+        // Required by the Hiqlite features (no default, like the cookie key).
+        #[cfg(feature = "cache-hiqlite")]
+        argv.extend_from_slice(&[
+            "--hiqlite-secret-api",
+            "www-server-test-hiqlite-secret",
+            "--hiqlite-secret-raft",
+            "www-server-test-hiqlite-secret",
+        ]);
+        argv.extend_from_slice(extra);
+        Args::try_parse_from(argv)
+    }
+
+    /// The old default (`private_cookie_key`, 18 bytes) was always rejected by
+    /// `build()`: the key must be supplied.
+    #[test]
+    fn the_private_cookie_key_has_no_default() {
+        if env::var_os("PRIVATE_COOKIE_KEY").is_some() {
+            return; // set by the environment; nothing to check
+        }
+        assert!(args(&[]).is_err());
+        assert!(args(&["--private-cookie-key", KEY]).is_ok());
+    }
+
+    /// Providers only accept a registered post-logout URI. Without an explicit
+    /// `--logout-callback-uri`, the configured `POST_LOGOUT_REDIRECT_URI` is
+    /// what reaches the provider, so no callback URI may be derived.
+    #[tokio::test]
+    async fn the_logout_callback_uri_is_only_set_when_configured() {
+        if env::var_os("OAUTH_LOGOUT_CALLBACK_URI").is_some() {
+            return;
+        }
+        let config = args(&["--private-cookie-key", KEY])
+            .unwrap()
+            .build_oauth_config()
+            .await
+            .unwrap();
+        assert_eq!(config.logout_callback_uri, None);
+
+        let callback = "http://localhost:8080/auth/logout/callback";
+        let config = args(&[
+            "--private-cookie-key",
+            KEY,
+            "--logout-callback-uri",
+            callback,
+        ])
+        .unwrap()
+        .build_oauth_config()
+        .await
+        .unwrap();
+        assert_eq!(config.logout_callback_uri.as_deref(), Some(callback));
+    }
+
+    /// Forcing an early refresh (`token_max_age`) logged users out on Rauthy
+    /// 0.38.1+, which rejects a refresh token before 70 % of the access token
+    /// lifetime and then drops the session. The example must follow the
+    /// provider's `expires_in` instead.
+    #[tokio::test]
+    async fn tokens_are_refreshed_at_the_providers_expiry_not_earlier() {
+        let config = args(&["--private-cookie-key", KEY])
+            .unwrap()
+            .build_oauth_config()
+            .await
+            .unwrap();
+        assert_eq!(config.token_max_age, None);
     }
 }

@@ -13,11 +13,18 @@
 #   make                   → this help
 #   make run               → run api-server + www-server locally
 #   make dev               → watch-run api-server + www-server locally
+#   make stop              → stop what run / dev started (any shell)
+#
+# `run` / `dev` need bash >= 4.3 (`wait -n`): on macOS install a newer bash (`brew install bash`)
+# and pass it, e.g. `make SHELL=/opt/homebrew/bin/bash run`.
 #   make l1-up             → start L1-only stack (no external backend)
 #   make pg-up             → start PostgreSQL stack
 #   make redis-up          → start Redis stack
 #   make mysql-up          → start MySQL stack
 #   make sqlite-up         → start SQLite stack
+#   make hiqlite-up        → start Hiqlite stack (embedded node, no database container)
+#
+# Run locally with another cache:  FEATURES=cache-l1-hiqlite make run
 
 # ── Variables ──────────────────────────────────────────────────────────────────
 
@@ -34,7 +41,7 @@ ENV_FILE_ABS = $(if $(filter /%,$(ENV_FILE)),$(ENV_FILE),$(THIS_DIR)$(ENV_FILE))
 WWW_PORT ?= 8080
 
 # Local development bind settings for parent run/dev targets.
-HOST ?= 127.0.0.1
+HOST ?= 0.0.0.0
 API_PORT ?= 8181
 
 # Optional audience overrides for parent run/dev targets.
@@ -49,6 +56,9 @@ FEATURES ?= cache-l1
 WWW_SERVER_DIR      = www-server
 API_SERVER_DIR      = api-server
 
+# Process-group ids of the servers started by run / dev (read by `make stop`).
+PIDFILE             = $(THIS_DIR).run.pids
+
 # Docker Compose file paths
 DOCKER_DIR          = docker
 COMPOSE_L1          = $(DOCKER_DIR)/docker-compose.l1.yml
@@ -56,6 +66,7 @@ COMPOSE_REDIS       = $(DOCKER_DIR)/docker-compose.redis.yml
 COMPOSE_POSTGRES    = $(DOCKER_DIR)/docker-compose.postgres.yml
 COMPOSE_MYSQL       = $(DOCKER_DIR)/docker-compose.mysql.yml
 COMPOSE_SQLITE      = $(DOCKER_DIR)/docker-compose.sqlite.yml
+COMPOSE_HIQLITE     = $(DOCKER_DIR)/docker-compose.hiqlite.yml
 
 # Internal helper: run docker compose with the shared env file when it exists.
 define dc
@@ -78,59 +89,87 @@ NC     = \033[0m
 
 # ── local development ─────────────────────────────────────────────────────────
 
+# Shell helpers shared by run / dev / stop (one logical line, expanded into recipes).
+#   is_ours PID    : PID is the leader of one of our `make -C <server> ...` process groups
+#   stop_groups PG...: TERM every given process group (make -> cargo -> server) at once, then
+#                      KILL the ones still alive after ~5 s. Returns 0 if any group was signalled.
+define PGROUP_FUNCS
+is_ours() { ps -o args= -p "$$1" 2>/dev/null | grep -Eq "(^|/)make .*-C ($(API_SERVER_DIR)|$(WWW_SERVER_DIR))( |$$)"; }; \
+stop_groups() { _sent=1; for _g in "$$@"; do kill -TERM -- -$$_g 2>/dev/null && _sent=0; done; \
+	for _ in 1 2 3 4 5 6 7 8 9 10; do _alive=; \
+		for _g in "$$@"; do kill -0 -- -$$_g 2>/dev/null && _alive=1; done; \
+		[ -z "$$_alive" ] && return $$_sent; sleep 0.5; done; \
+	for _g in "$$@"; do kill -KILL -- -$$_g 2>/dev/null || true; done; return $$_sent; };
+endef
+
+# Start api-server + www-server (`run` or `dev` sub-target in $(1)), each in its own
+# process group, and tear both groups down on Ctrl-C, SIGTERM, when either server
+# exits, and on normal exit, so no cargo / server process outlives this recipe.
+define RUN_BOTH
+set -m; \
+$(PGROUP_FUNCS) \
+$(MAKE) -C $(API_SERVER_DIR) $(1) \
+	HOST=$(HOST) \
+	PORT=$(API_PORT) \
+	$(API_AUDIENCE_ARG) \
+	DOTENV_FILE="$(ENV_FILE_ABS)" </dev/null & \
+	api_pid=$$!; \
+$(MAKE) -C $(WWW_SERVER_DIR) $(1) \
+	HOST=$(HOST) \
+	PORT=$(WWW_PORT) \
+	FEATURES=$(FEATURES) \
+	API_SERVER="http://$(HOST):$(API_PORT)" \
+	$(WWW_AUDIENCE_ARG) \
+	DOTENV_FILE="$(ENV_FILE_ABS)" </dev/null & \
+	www_pid=$$!; \
+echo "$$api_pid $$www_pid" > "$(PIDFILE)"; \
+cleanup() { trap '' INT TERM; trap - EXIT; stop_groups $$api_pid $$www_pid; rm -f "$(PIDFILE)"; }; \
+trap 'cleanup; exit 0' INT TERM; \
+trap cleanup EXIT; \
+wait -n $$api_pid $$www_pid; status=$$?; \
+cleanup; \
+if [ $$status -eq 130 ] || [ $$status -eq 143 ]; then exit 0; fi; \
+exit $$status
+endef
+
 .PHONY: run
 run:
 	@echo -e "$(GREEN)Starting api-server + www-server…$(NC)"
 	@echo -e "$(BLUE)  api-server : http://$(HOST):$(API_PORT)$(NC)"
 	@echo -e "$(BLUE)  www-server : http://$(HOST):$(WWW_PORT)$(NC)"
-	@echo -e "$(YELLOW)  Press Ctrl-C to stop both$(NC)"
-	@$(MAKE) -C $(API_SERVER_DIR) run \
-		HOST=$(HOST) \
-		PORT=$(API_PORT) \
-		$(API_AUDIENCE_ARG) \
-		DOTENV_FILE="$(ENV_FILE_ABS)" & \
-		api_pid=$$!; \
-	$(MAKE) -C $(WWW_SERVER_DIR) run \
-		HOST=$(HOST) \
-		PORT=$(WWW_PORT) \
-		FEATURES=$(FEATURES) \
-		API_SERVER="http://$(HOST):$(API_PORT)" \
-		$(WWW_AUDIENCE_ARG) \
-		DOTENV_FILE="$(ENV_FILE_ABS)" & \
-		www_pid=$$!; \
-	trap 'kill $$api_pid $$www_pid 2>/dev/null || true; wait 2>/dev/null || true; exit 0' INT TERM; \
-	wait -n $$api_pid $$www_pid; status=$$?; \
-	kill $$api_pid $$www_pid 2>/dev/null || true; \
-	wait $$api_pid $$www_pid 2>/dev/null || true; \
-	if [ $$status -eq 130 ] || [ $$status -eq 143 ]; then exit 0; fi; \
-	exit $$status
+	@echo -e "$(YELLOW)  Press Ctrl-C to stop both (or run 'make stop' from another shell)$(NC)"
+	@$(call RUN_BOTH,run)
 
 .PHONY: dev
 dev:
 	@echo -e "$(GREEN)Starting api-server + www-server with hot-reload…$(NC)"
 	@echo -e "$(BLUE)  api-server : http://$(HOST):$(API_PORT)$(NC)"
 	@echo -e "$(BLUE)  www-server : http://$(HOST):$(WWW_PORT)$(NC)"
-	@echo -e "$(YELLOW)  Press Ctrl-C to stop both$(NC)"
-	@$(MAKE) -C $(API_SERVER_DIR) dev \
-		HOST=$(HOST) \
-		PORT=$(API_PORT) \
-		$(API_AUDIENCE_ARG) \
-		DOTENV_FILE="$(ENV_FILE_ABS)" & \
-		api_pid=$$!; \
-	$(MAKE) -C $(WWW_SERVER_DIR) dev \
-		HOST=$(HOST) \
-		PORT=$(WWW_PORT) \
-		FEATURES=$(FEATURES) \
-		API_SERVER="http://$(HOST):$(API_PORT)" \
-		$(WWW_AUDIENCE_ARG) \
-		DOTENV_FILE="$(ENV_FILE_ABS)" & \
-		www_pid=$$!; \
-	trap 'kill $$api_pid $$www_pid 2>/dev/null || true; wait 2>/dev/null || true; exit 0' INT TERM; \
-	wait -n $$api_pid $$www_pid; status=$$?; \
-	kill $$api_pid $$www_pid 2>/dev/null || true; \
-	wait $$api_pid $$www_pid 2>/dev/null || true; \
-	if [ $$status -eq 130 ] || [ $$status -eq 143 ]; then exit 0; fi; \
-	exit $$status
+	@echo -e "$(YELLOW)  Press Ctrl-C to stop both (or run 'make stop' from another shell)$(NC)"
+	@$(call RUN_BOTH,dev)
+
+# Stop what `make run` / `make dev` started, even from another shell. First the process
+# groups recorded in $(PIDFILE) (only if they are still ours), then any leftover
+# example server binary (orphans of a `make` that was killed with SIGKILL).
+.PHONY: stop
+stop:
+	@$(PGROUP_FUNCS) \
+	stopped=0; \
+	if [ -f "$(PIDFILE)" ]; then \
+		for pg in $$(cat "$(PIDFILE)"); do \
+			if is_ours $$pg; then echo "stopping process group $$pg"; stop_groups $$pg && stopped=1; fi; \
+		done; \
+		rm -f "$(PIDFILE)"; \
+	fi; \
+	for name in axum-api-server axum-www-server; do \
+		for pid in $$(pgrep -x $$name 2>/dev/null); do \
+			echo "stopping leftover $$name (pid $$pid)"; \
+			if kill -TERM $$pid 2>/dev/null; then stopped=1; else echo "  cannot signal pid $$pid (owned by another user?)"; continue; fi; \
+			for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 $$pid 2>/dev/null || break; sleep 0.5; done; \
+			kill -KILL $$pid 2>/dev/null || true; \
+		done; \
+	done; \
+	if [ $$stopped -eq 1 ]; then echo -e "$(GREEN)Stopped.$(NC)"; else echo "nothing running"; fi
 
 # ── help ───────────────────────────────────────────────────────────────────────
 
@@ -140,6 +179,7 @@ help:
 	@echo -e "$(YELLOW)Local development:$(NC)"
 	@echo "  make run           - Run api-server + www-server locally"
 	@echo "  make dev           - Watch-run api-server + www-server locally"
+	@echo "  make stop          - Stop what run / dev started (works from any shell)"
 	@echo ""
 	@echo -e "$(BLUE)For other cargo targets (build, test, …) use the sub-Makefiles:$(NC)"
 	@echo "  make -C www-server help"
@@ -153,8 +193,8 @@ help:
 	@echo ""
 	@echo -e "$(YELLOW)Redis:$(NC)"
 	@echo "  make redis-up        - Build and start Redis + api-server + www-server"
-	@echo "  make redis-down      - Stop containers (data volume preserved)"
-	@echo "  make redis-destroy   - Stop containers AND delete redis_data volume"
+	@echo "  make redis-down      - Stop containers (no data kept: persistence is off)"
+	@echo "  make redis-destroy   - Same as redis-down (the stack has no volume)"
 	@echo "  make redis-logs      - Follow logs"
 	@echo "  make redis-ps        - Show service status"
 	@echo "  make redis-shell     - Open redis-cli shell"
@@ -186,11 +226,19 @@ help:
 	@echo "  make sqlite-vacuum   - Run VACUUM + PRAGMA optimize manually (one-shot)"
 	@echo "  make sqlite-shell    - Open sqlite3 shell"
 	@echo ""
+	@echo -e "$(YELLOW)Hiqlite — embedded node in www-server (no database container):$(NC)"
+	@echo "  make hiqlite-up      - Build and start api-server + www-server (cache-l1-hiqlite)"
+	@echo "  make hiqlite-down    - Stop containers (data volume preserved)"
+	@echo "  make hiqlite-destroy - Stop containers AND delete hiqlite_data volume"
+	@echo "  make hiqlite-logs    - Follow logs"
+	@echo "  make hiqlite-ps      - Show service status"
+	@echo ""
 	@echo -e "$(BLUE)Variable overrides:$(NC)"
 	@echo "  HOST=$(HOST)                    bind host for local run/dev"
 	@echo "  API_PORT=$(API_PORT)                 api-server port for local run/dev"
 	@echo "  WWW_PORT=$(WWW_PORT)                 www-server port"
 	@echo "  FEATURES=$(FEATURES)             www-server cargo features for local run/dev"
+	@echo "                              (e.g. FEATURES=cache-l1-hiqlite make run)"
 	@echo "  WWW_OAUTH_AUDIENCE=<value>  optional override; unset lets DOTENV_FILE decide"
 	@echo "  API_OAUTH_AUDIENCE=<value>  optional override; unset lets DOTENV_FILE decide"
 	@echo "  DOTENV_FILE=<path>             shared env file (default: $(ENV_FILE))"
@@ -229,13 +277,13 @@ redis-up:
 
 .PHONY: redis-down
 redis-down:
-	@echo -e "$(YELLOW)Stopping Redis stack (data volume preserved)…$(NC)"
+	@echo -e "$(YELLOW)Stopping Redis stack (no data kept: persistence is off)…$(NC)"
 	@$(call dc,$(COMPOSE_REDIS)) down
 	@echo -e "$(GREEN)✓ Stopped$(NC)"
 
 .PHONY: redis-destroy
 redis-destroy:
-	@echo -e "$(RED)Destroying Redis stack AND redis_data volume…$(NC)"
+	@echo -e "$(RED)Destroying Redis stack…$(NC)"
 	@$(call dc,$(COMPOSE_REDIS)) down --volumes
 	@echo -e "$(GREEN)✓ Stack and volumes removed$(NC)"
 
@@ -287,7 +335,8 @@ pg-vacuum:
 		psql \
 			--username="$${POSTGRES_USER:-oidc_user}" \
 			--dbname="$${POSTGRES_DB:-oidc_cache}" \
-			--command="VACUUM ANALYZE oidc_cache; SELECT relname, n_dead_tup, n_live_tup, last_vacuum, last_analyze FROM pg_stat_user_tables WHERE relname = 'oidc_cache';"
+			--command="VACUUM ANALYZE oidc_cache;" \
+			--command="SELECT relname, n_dead_tup, n_live_tup, last_vacuum, last_analyze FROM pg_stat_user_tables WHERE relname = 'oidc_cache';"
 	@echo -e "$(GREEN)✓ VACUUM ANALYZE complete$(NC)"
 
 .PHONY: pg-psql
@@ -377,11 +426,42 @@ sqlite-ps:
 .PHONY: sqlite-vacuum
 sqlite-vacuum:
 	@echo -e "$(BLUE)Running manual VACUUM + PRAGMA optimize on SQLite database…$(NC)"
-	@$(call dc,$(COMPOSE_SQLITE)) exec sqlite-vacuum-cron \
-		su-exec cronuser /usr/local/bin/vacuum.sh
+	@$(call dc,$(COMPOSE_SQLITE)) run --rm sqlite-tools \
+		sqlite3 /data/oidc_cache.db \
+		"VACUUM; PRAGMA optimize; SELECT 'page_count', page_count FROM pragma_page_count; SELECT 'freelist_count', freelist_count FROM pragma_freelist_count;"
 	@echo -e "$(GREEN)✓ VACUUM + PRAGMA optimize complete$(NC)"
 
 .PHONY: sqlite-shell
 sqlite-shell:
 	@$(call dc,$(COMPOSE_SQLITE)) run --rm sqlite-tools \
 		sqlite3 /data/oidc_cache.db
+
+# ── Hiqlite (embedded node in www-server, no database container) ──────────────
+
+.PHONY: hiqlite-up
+hiqlite-up:
+	@echo -e "$(GREEN)Starting Hiqlite stack…$(NC)"
+	@$(call dc,$(COMPOSE_HIQLITE)) up -d --build
+	@echo -e "$(GREEN)✓ Stack started — http://localhost:$(WWW_PORT)$(NC)"
+	@echo -e "$(YELLOW)  HIQLITE_SECRET_API / HIQLITE_SECRET_RAFT must be set in $(ENV_FILE)$(NC)"
+	@echo -e "$(YELLOW)  Run 'make hiqlite-logs' to follow service logs$(NC)"
+
+.PHONY: hiqlite-down
+hiqlite-down:
+	@echo -e "$(YELLOW)Stopping Hiqlite stack (data volume preserved)…$(NC)"
+	@$(call dc,$(COMPOSE_HIQLITE)) down
+	@echo -e "$(GREEN)✓ Stopped$(NC)"
+
+.PHONY: hiqlite-destroy
+hiqlite-destroy:
+	@echo -e "$(RED)Destroying Hiqlite stack AND hiqlite_data volume…$(NC)"
+	@$(call dc,$(COMPOSE_HIQLITE)) down --volumes
+	@echo -e "$(GREEN)✓ Stack and volumes removed$(NC)"
+
+.PHONY: hiqlite-logs
+hiqlite-logs:
+	@$(call dc,$(COMPOSE_HIQLITE)) logs --follow
+
+.PHONY: hiqlite-ps
+hiqlite-ps:
+	@$(call dc,$(COMPOSE_HIQLITE)) ps

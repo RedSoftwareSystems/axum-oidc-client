@@ -5,8 +5,10 @@
 #   1. builder  – compiles the binary using the full Rust toolchain
 #   2. runtime  – copies only the binary into a minimal Debian image
 #
-# Build context must be the repository root (axum-oidc-client/) so that the
-# workspace crate referenced via `path = "../.."` is available.
+# Build context must be the repository root: the example is a member of the
+# Cargo workspace, so the workspace manifest, `Cargo.lock` and every library
+# crate (`crates/axum-oidc-client/` and the `crates/oidc-session-*` crates it
+# depends on) must be in the context.
 #
 # Build:
 #   docker build -f examples/api-server/Dockerfile \
@@ -33,27 +35,43 @@ WORKDIR /build
 
 # ── Cache Cargo registry and crate dependencies before copying source ─────────
 #
-# Copy only the manifests and lock files first.  Docker will cache this layer
-# as long as neither file changes, avoiding a full `cargo fetch` on every build.
+# Copy only the manifests and the lock file first, and stub every workspace
+# member (cargo needs a target for each one to load the workspace).  Docker
+# caches this layer, and the `cargo fetch` below, until a manifest or the lock
+# file changes, so editing source does not trigger a new download.
 COPY Cargo.toml Cargo.lock ./
-COPY src/ src/
+COPY crates/axum-oidc-client/Cargo.toml crates/axum-oidc-client/Cargo.toml
+COPY crates/oidc-session-core/Cargo.toml crates/oidc-session-core/Cargo.toml
+COPY crates/oidc-session-moka-cache/Cargo.toml crates/oidc-session-moka-cache/Cargo.toml
+COPY crates/oidc-session-hiqlite-cache/Cargo.toml crates/oidc-session-hiqlite-cache/Cargo.toml
+COPY crates/oidc-session-redis-cache/Cargo.toml crates/oidc-session-redis-cache/Cargo.toml
+COPY crates/oidc-session-sqlx-cache/Cargo.toml crates/oidc-session-sqlx-cache/Cargo.toml
 COPY examples/api-server/Cargo.toml examples/api-server/Cargo.toml
+COPY examples/www-server/Cargo.toml examples/www-server/Cargo.toml
 
-# Create a minimal stub so `cargo fetch` succeeds without the full source tree.
-RUN mkdir -p examples/api-server/src && \
-    echo 'fn main() {}' > examples/api-server/src/main.rs
+RUN mkdir -p crates/axum-oidc-client/src crates/oidc-session-core/src \
+             crates/oidc-session-moka-cache/src crates/oidc-session-hiqlite-cache/src crates/oidc-session-redis-cache/src crates/oidc-session-sqlx-cache/src \
+             examples/api-server/src examples/www-server/src && \
+    echo '' > crates/axum-oidc-client/src/lib.rs && \
+    echo '' > crates/oidc-session-core/src/lib.rs && \
+    echo '' > crates/oidc-session-moka-cache/src/lib.rs && \
+    echo '' > crates/oidc-session-hiqlite-cache/src/lib.rs && \
+    echo '' > crates/oidc-session-redis-cache/src/lib.rs && \
+    echo '' > crates/oidc-session-sqlx-cache/src/lib.rs && \
+    echo 'fn main() {}' > examples/api-server/src/main.rs && \
+    echo 'fn main() {}' > examples/www-server/src/main.rs
 
 # Fetch all dependencies (populates the Cargo registry cache layer).
-RUN cargo fetch --manifest-path examples/api-server/Cargo.toml
+RUN cargo fetch --locked
 
 # ── Copy full source and build ─────────────────────────────────────────────────
 COPY . .
 
-# The `jwt` feature is declared directly in examples/api-server/Cargo.toml
-# as a dependency feature on axum-oidc-client, so no --features flag is needed.
+# Build only this example; the workspace `target/` is at /build/target.
 RUN cargo build \
         --release \
-        --manifest-path examples/api-server/Cargo.toml
+        --locked \
+        -p axum-api-server
 
 # ── Stage 2: runtime ──────────────────────────────────────────────────────────
 FROM debian:bookworm-slim AS runtime
@@ -70,7 +88,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN useradd --no-create-home --shell /bin/false appuser
 USER appuser
 
-COPY --from=builder /build/examples/api-server/target/release/axum-api-server /usr/local/bin/api-server
+COPY --from=builder /build/target/release/axum-api-server /usr/local/bin/api-server
 
 EXPOSE 8181
 

@@ -1,0 +1,164 @@
+# docker-compose.hiqlite.yml — Hiqlite session cache + api-server + www-server
+#
+# Services
+# ────────
+#   api-server – JWT-validated API server (internal only, port 8181).
+#   www-server – OAuth2 / OIDC front-end, exposed on host port 8080.
+#                Uses Hiqlite as the session-cache backend
+#                (cache-hiqlite or cache-l1-hiqlite).
+#
+# Why no database container?
+# ──────────────────────────
+#   Hiqlite is an embedded, Raft-replicated SQLite database: www-server starts
+#   the Hiqlite node itself, in its own process.  The only thing this stack adds
+#   is the `hiqlite_data` named volume, which keeps the node's data directory
+#   (Raft log, snapshots, SQLite file) so sessions survive a container restart.
+#
+#   The example runs a single node, which listens on loopback inside the
+#   www-server container (nothing else needs to reach it).
+#
+#   There is no maintenance sidecar: the SQLite file does not shrink after
+#   deletes, and a full VACUUM through Raft is not advisable (see the
+#   oidc-session-hiqlite-cache README).  Freed pages are reused.
+#
+#   On `docker compose stop` / `down`, www-server receives SIGTERM, finishes the
+#   requests in flight and shuts the Hiqlite node down cleanly.
+#
+# Quick start
+# ───────────
+#   # From the examples/ directory:
+#   make hiqlite-up
+#   # or: docker compose --env-file .env.local -f docker/docker-compose.hiqlite.yml up -d --build
+#
+# Environment variables (set in shared examples/.env.local or via shell)
+# ───────────────────────────────────────────────────────────────────────
+#   OAUTH_ISSUER              – OIDC issuer URL (used by both servers)
+#   OAUTH_CLIENT_ID           – OAuth2 client ID (www-server)
+#   OAUTH_CLIENT_SECRET       – OAuth2 client secret (www-server)
+#   OAUTH_REDIRECT_URI        – callback URI
+#                               (default: http://localhost:8080/auth/callback)
+#   PRIVATE_COOKIE_KEY        – session encryption key (at least 32 bytes)
+#   HIQLITE_SECRET_API        – Hiqlite API secret, at least 16 characters (required)
+#   HIQLITE_SECRET_RAFT       – Hiqlite Raft secret, at least 16 characters (required)
+#   HIQLITE_SESSION_TTL_SEC   – lifetime of a new session (default: 3600)
+#   HIQLITE_CLEANUP_INTERVAL_SEC – expired-row sweep interval (default: 300)
+#   HIQLITE_L1_TTL_SEC        – Moka L1 TTL in front of Hiqlite (default: 1800)
+#   WWW_FEATURES              – cache feature compiled into the www-server image
+#                               (default: cache-l1-hiqlite — Moka L1 + Hiqlite L2)
+#   WWW_PORT                  – host-side port for www-server (default: 8080)
+
+name: axum-oidc-hiqlite
+
+# ─── Shared application environment ──────────────────────────────────────────
+# Common OIDC / OAuth2 variables read by both application services.
+# Values are resolved from the shell environment or the --env-file passed to
+# `docker compose`.  Secrets should never be hard-coded here.
+x-app-env: &app-env
+  OAUTH_ISSUER: ${OAUTH_ISSUER:-}
+  OAUTH_CLIENT_ID: ${OAUTH_CLIENT_ID:-}
+  OAUTH_CLIENT_SECRET: ${OAUTH_CLIENT_SECRET:-}
+  OAUTH_AUDIENCE: ${OAUTH_AUDIENCE:-}
+  OAUTH_REDIRECT_URI: ${OAUTH_REDIRECT_URI:-http://localhost:8080/auth/callback}
+  PRIVATE_COOKIE_KEY: ${PRIVATE_COOKIE_KEY:-change-me-in-production}
+
+services:
+
+  # ── api-server ────────────────────────────────────────────────────────────────
+  #
+  # JWT-validated API server.  Validates Bearer tokens issued by the OIDC
+  # provider specified in OAUTH_ISSUER.  Not exposed to the host — reachable
+  # only from www-server via the internal oidc-hiqlite-net network.
+  api-server:
+    build:
+      # Build context must be the repository root so the workspace manifest
+      # and the library crates are in the build context.
+      context: ../..
+      dockerfile: examples/api-server/Dockerfile
+    image: axum-api-server:latest
+    container_name: oidc-api-server
+
+    environment:
+      <<: *app-env
+      API_OAUTH_AUDIENCE: ${API_OAUTH_AUDIENCE:-}
+      SERVER_HOST: "0.0.0.0"
+      SERVER_PORT: "8181"
+
+    # No host-port mapping — the service is intentionally internal only.
+    expose:
+      - "8181"
+
+    healthcheck:
+      test: [ "CMD-SHELL", "curl -sf http://localhost:8181/health || exit 1" ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+    networks:
+      - oidc-hiqlite-net
+
+  # ── www-server ────────────────────────────────────────────────────────────────
+  #
+  # OAuth2 / OIDC front-end.  Starts the embedded Hiqlite node and uses it as
+  # the session-cache backend.  Exposed on host port 8080 — the only service
+  # reachable from outside.
+  www-server:
+    build:
+      context: ../..
+      dockerfile: examples/www-server/Dockerfile
+      args:
+        # Build with Moka L1 + Hiqlite L2 two-tier cache by default.
+        # Override: WWW_FEATURES=cache-hiqlite docker compose up --build
+        FEATURES: ${WWW_FEATURES:-cache-l1-hiqlite}
+    image: axum-www-server:hiqlite-latest
+    container_name: oidc-www-server
+
+    environment:
+      <<: *app-env
+      WWW_OAUTH_AUDIENCE: ${WWW_OAUTH_AUDIENCE:-}
+      SERVER_HOST: "0.0.0.0"
+      SERVER_PORT: "8080"
+      # Point www-server's reverse proxy at the api-server service name.
+      API_SERVER: "http://api-server:8181"
+      # Hiqlite node — its data directory is on the hiqlite_data volume.
+      HIQLITE_DATA_DIR: /data/hiqlite
+      HIQLITE_SECRET_API: ${HIQLITE_SECRET_API:-}
+      HIQLITE_SECRET_RAFT: ${HIQLITE_SECRET_RAFT:-}
+      HIQLITE_SESSION_TTL_SEC: ${HIQLITE_SESSION_TTL_SEC:-3600}
+      HIQLITE_CLEANUP_INTERVAL_SEC: ${HIQLITE_CLEANUP_INTERVAL_SEC:-300}
+      HIQLITE_L1_TTL_SEC: ${HIQLITE_L1_TTL_SEC:-1800}
+
+    ports:
+      - "${WWW_PORT:-8080}:8080"
+
+    volumes:
+      # The image creates /data owned by the server's user, so the fresh
+      # volume is writable.
+      - hiqlite_data:/data
+
+    # Time for the graceful shutdown (requests in flight, then the node).
+    stop_grace_period: 30s
+
+    depends_on:
+      api-server:
+        condition: service_started
+
+    healthcheck:
+      test: [ "CMD-SHELL", "curl -sf http://localhost:8080/health || exit 1" ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 25s
+
+    networks:
+      - oidc-hiqlite-net
+
+# ─── Named volumes ────────────────────────────────────────────────────────────
+volumes:
+  hiqlite_data:
+    driver: local
+
+# ─── Networks ─────────────────────────────────────────────────────────────────
+networks:
+  oidc-hiqlite-net:
+    driver: bridge

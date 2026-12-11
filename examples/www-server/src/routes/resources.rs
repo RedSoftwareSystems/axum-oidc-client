@@ -217,7 +217,8 @@ static RESOURCES_HTML: &str = r#"<!DOCTYPE html>
 <div class="nav">
   <a href="/">← Home</a>
   <a href="/tokeninfo">Token Info</a>
-  <a href="/auth/logout">Logout</a>
+  <!-- Logout is POST-only (a GET link would answer 405). -->
+  <form method="post" action="/auth/logout" style="display:inline"><button type="submit" style="background:none;border:none;padding:0;color:inherit;font:inherit;text-decoration:underline;cursor:pointer">Logout</button></form>
 </div>
 
 <script>

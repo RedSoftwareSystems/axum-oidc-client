@@ -6,29 +6,44 @@ A complete example application demonstrating OAuth2/OIDC authentication with `ax
 
 ### 1. Install Dependencies
 
+Run the commands below from `examples/` (the `.env` files) and `examples/www-server/` (`cargo`).
+The examples are members of the repository's Cargo workspace, so they share one `Cargo.lock`
+and one `target/` directory with the library. From the repository root you can also use
+`cargo build -p axum-www-server` / `cargo run -p axum-www-server` (and `-p axum-api-server`).
+
 ```bash
+cd examples/www-server
 cargo build
 ```
 
 ### 2. Configure OAuth Provider
 
-Choose your provider and copy the corresponding example file:
+Choose your provider and copy the corresponding example file to `.env.local` (the file `make` targets and
+the example servers read by default; see [Dotenv File Priority](#dotenv-file-priority)):
 
 ```bash
+cd examples   # from the repository root
+
 # For Google OAuth2
-cp .env.google.example .env
+cp .env.google.example .env.local
 
 # For GitHub OAuth2
-cp .env.github.example .env
+cp .env.github.example .env.local
 
 # For Keycloak
-cp .env.keycloak.example .env
+cp .env.keycloak.example .env.local
 
 # For Azure AD / Microsoft
-cp .env.azure.example .env
+cp .env.azure.example .env.local
+
+# For Rauthy (the devcontainer's local provider)
+cp .env.rauthy.example .env.local
+
+# For Slack (Sign in with Slack)
+cp .env.slack.example .env.local
 ```
 
-Edit `.env` with your actual credentials.
+Edit `.env.local` with your actual credentials.
 
 ### 3. Choose a Cache Backend
 
@@ -44,12 +59,16 @@ Three modes are available:
 | `cache-l1-pg` | Moka L1 + PostgreSQL L2 (two-tier) | PostgreSQL ≥ 12      |
 | `cache-sqlite`    | SQLite only                        | None (file-based)    |
 | `cache-l1-sqlite` | Moka L1 + SQLite L2 (two-tier)     | None (file-based)    |
+| `cache-hiqlite`    | Hiqlite only                       | None (embedded node) |
+| `cache-l1-hiqlite` | Moka L1 + Hiqlite L2 (two-tier)    | None (embedded node) |
 
 See [Cache Backends](#cache-backends) for full details.
 
 ### 4. Run the Server
 
 ```bash
+cd www-server   # from examples/
+
 # Default: Moka in-process cache (no Redis needed)
 cargo run
 
@@ -73,6 +92,12 @@ cargo run --no-default-features --features cache-sqlite
 
 # Two-tier: Moka L1 + SQLite L2
 cargo run --no-default-features --features cache-l1-sqlite
+
+# Hiqlite only (embedded node; needs HIQLITE_SECRET_API / HIQLITE_SECRET_RAFT)
+cargo run --no-default-features --features cache-hiqlite
+
+# Two-tier: Moka L1 + Hiqlite L2
+cargo run --no-default-features --features cache-l1-hiqlite
 ```
 
 Or use environment variables directly:
@@ -134,7 +159,7 @@ cp .env.postgres.example .env.local
 # 2. Edit .env.local — fill in real OAuth2 credentials, keep the PG defaults
 #    (POSTGRES_USER / POSTGRES_PASSWORD / POSTGRES_DB / PG_URL)
 
-# 3. Start PostgreSQL 18 + the nightly pg-vacuum-cron service
+# 3. Start PostgreSQL 18
 make pg-up
 # or: docker compose -f ../docker/docker-compose.postgres.yml up -d
 
@@ -143,12 +168,8 @@ make run-l1-pg
 # or: cargo run --no-default-features --features cache-l1-pg
 ```
 
-The stack starts two services:
-
-| Service        | Purpose                                                           |
-| -------------- | ----------------------------------------------------------------- |
-| `postgres`     | PostgreSQL 18-alpine with autovacuum tuned for high-churn cache  |
-| `pg-vacuum-cron`  | Alpine container that runs `VACUUM ANALYZE oidc_cache` at midnight |
+The stack runs PostgreSQL 18-alpine with autovacuum tuned for a high-churn cache table,
+plus `api-server` and `www-server`.
 
 See [Docker Compose reference](#docker-compose-reference) for all make targets.
 
@@ -175,9 +196,36 @@ make run-l1-sqlite
 # or: cargo run --no-default-features --features cache-l1-sqlite
 ```
 
-> **Tip:** For local development use `sqlite:///tmp/oidc_cache.db`.  To persist
-> the file across Docker container restarts, create the named volume first with
-> `make sqlite-up` and then set `SQLITE_URL=sqlite:////data/oidc_cache.db`.
+> **Tip:** For local development use `sqlite:///tmp/oidc_cache.db`.  `make sqlite-up`
+> runs the whole stack in Docker instead, with the database file on the `sqlite_data`
+> named volume (see [SQLite Docker reference](#sqlite-docker-reference)).
+
+---
+
+## Hiqlite Quick Start
+
+[Hiqlite](https://crates.io/crates/hiqlite) is an embedded, Raft-replicated SQLite database.
+`www-server` starts a Hiqlite node **in its own process**, so there is no database server to run,
+and sessions are kept on disk across restarts. The example runs a single node.
+
+```bash
+# 1. Copy the Hiqlite example env file
+cp .env.hiqlite.example .env.local
+
+# 2. Edit .env.local — fill in real OAuth2 credentials and set
+#    HIQLITE_SECRET_API / HIQLITE_SECRET_RAFT (at least 16 characters each).
+
+# 3. Run the server with Moka L1 + Hiqlite L2 (or run-hiqlite for Hiqlite only)
+make run-l1-hiqlite
+# or, from examples/, together with api-server:
+FEATURES=cache-l1-hiqlite make run
+
+# 4. Or run everything in Docker (data on the hiqlite_data volume)
+make hiqlite-up
+```
+
+> Stop the server with Ctrl-C or `make stop`: it finishes the requests in flight and then shuts the
+> Hiqlite node down cleanly.
 
 ---
 
@@ -219,9 +267,9 @@ Stores all session data in a fast, bounded in-process cache using
 for local development or single-instance deployments where Redis is not
 available.  This is the **default** when no feature flag is specified.
 
-> **Note:** `extend_auth_session` resets the entry's wall-clock TTL to
-> `L1_TTL_SEC` (re-insertion) rather than extending by an arbitrary delta,
-> because Moka does not support per-entry TTL updates.
+> **Note:** each session is kept for its `session_max_age` (renewed by every
+> request) and bounded by `L1_TTL_SEC`: keep `L1_TTL_SEC` at or above
+> `session_max_age`, or idle sessions end earlier.
 
 ```bash
 cargo run                                          # uses default = ["cache-l1"]
@@ -254,7 +302,7 @@ Combines both tiers using a **cache-aside** pattern:
 | **Read**       | Check first; on miss go to L2          | Read on L1 miss; populate L1   |
 | **Write**      | Write                                  | Write first (source of truth)  |
 | **Invalidate** | Remove                                 | Remove                         |
-| **Extend TTL** | Evict (re-fetched on next read)        | Extend                         |
+| **Extend TTL** | Reset lifetime (evict if L2 lost it)   | Extend                         |
 
 ```bash
 cargo run --no-default-features --features cache-l1-l2
@@ -269,7 +317,7 @@ cargo run --no-default-features --features cache-l1-l2
 REDIS_URL=redis://127.0.0.1/
 CACHE_TTL=3600
 
-# Moka (L1) – TTL should match or slightly exceed CACHE_TTL
+# Moka (L1) – TTL should be at or below CACHE_TTL
 L1_MAX_CAPACITY=10000
 L1_TTL_SEC=3600
 # L1_TIME_TO_IDLE_SEC=1800
@@ -278,7 +326,7 @@ L1_TTL_SEC=3600
 ### `cache-pg` — PostgreSQL only
 
 Stores all session data in a PostgreSQL database via `sqlx`.  Uses the
-[`SqlAuthCache`](../../src/sql_cache/mod.rs) backend with a background cleanup
+[`SqlAuthCache`](../crates/oidc-session-sqlx-cache/src/lib.rs) backend with a background cleanup
 task that periodically deletes expired rows.  No Moka in-process layer.
 
 ```bash
@@ -307,11 +355,13 @@ The table is idempotent — safe to call on every restart.
 
 ### `cache-l1-pg` — Two-tier: Moka L1 + PostgreSQL L2 *(recommended for production)*
 
-Combines the low-latency Moka in-process cache with PostgreSQL as the durable
+Combines the low-latency Moka in-process cache with PostgreSQL as the shared
 L2 backend.  This is the best choice when you want:
 
 - Sub-millisecond session reads served from L1
-- Durable, crash-safe session persistence in PostgreSQL
+- Session persistence in PostgreSQL across application restarts (the cache table is
+  `UNLOGGED`: it survives a clean PostgreSQL restart but is emptied by crash recovery,
+  so users log in again after a database crash)
 - Shared state across multiple application instances (via the shared PG database)
 
 | Operation      | L1 (Moka)                              | L2 (PostgreSQL)                  |
@@ -319,7 +369,7 @@ L2 backend.  This is the best choice when you want:
 | **Read**       | Check first; on miss go to L2          | Read on L1 miss; populate L1     |
 | **Write**      | Write                                  | Write first (source of truth)    |
 | **Invalidate** | Remove                                 | Remove                           |
-| **Extend TTL** | Evict (re-fetched on next read)        | Update `expires_at`              |
+| **Extend TTL** | Reset lifetime (evict if L2 lost it)   | Update `expires_at`              |
 
 ```bash
 cargo run --no-default-features --features cache-l1-pg
@@ -349,7 +399,7 @@ PG_L1_TTL_SEC=1800
 ### `cache-sqlite` — SQLite only
 
 Stores all session data in a local SQLite database file via `sqlx`.  Uses the
-[`SqlAuthCache`](../../src/sql_cache/mod.rs) backend with a background cleanup
+[`SqlAuthCache`](../crates/oidc-session-sqlx-cache/src/lib.rs) backend with a background cleanup
 task that periodically deletes expired rows.  **No external server required.**
 
 ```bash
@@ -398,7 +448,7 @@ backend.  This is the recommended choice when you want:
 | **Read**       | Check first; on miss go to L2          | Read on L1 miss; populate L1     |
 | **Write**      | Write                                  | Write first (source of truth)    |
 | **Invalidate** | Remove                                 | Remove                           |
-| **Extend TTL** | Evict (re-fetched on next read)        | Update `expires_at`              |
+| **Extend TTL** | Reset lifetime (evict if L2 lost it)   | Update `expires_at`              |
 
 > **Why L1 matters with SQLite:** SQLite serialises concurrent writes (only one
 > writer at a time).  The Moka L1 layer absorbs the vast majority of repeated
@@ -429,6 +479,62 @@ SQLITE_L1_TTL_SEC=1800
 # L1_TIME_TO_IDLE_SEC=900   # optional
 ```
 
+### `cache-hiqlite` — Hiqlite only
+
+Stores sessions in [`HiqliteAuthCache`](../crates/oidc-session-hiqlite-cache/README.md) on an
+embedded Hiqlite node that `www-server` starts itself: it creates the data directory, starts the
+node, waits until its database is ready, and creates the cache table if needed. A background task
+removes expired rows. **No external server required.**
+
+```bash
+cargo run --no-default-features --features cache-hiqlite
+```
+
+**Additional CLI args / env vars:**
+
+| CLI argument                     | Environment variable           | Default             | Description                                        |
+| -------------------------------- | ------------------------------ | ------------------- | -------------------------------------------------- |
+| `--hiqlite-secret-api`           | `HIQLITE_SECRET_API`           | *(required)*        | Secret of the node's API server (≥ 16 characters)  |
+| `--hiqlite-secret-raft`          | `HIQLITE_SECRET_RAFT`          | *(required)*        | Secret of the node's Raft server (≥ 16 characters) |
+| `--hiqlite-data-dir`             | `HIQLITE_DATA_DIR`             | `/tmp/oidc_hiqlite` | Raft log, snapshots and SQLite file                |
+| `--hiqlite-node-id`              | `HIQLITE_NODE_ID`              | `1`                 | Raft node id (a single node must be 1)             |
+| `--hiqlite-api-addr`             | `HIQLITE_API_ADDR`             | `127.0.0.1:8210`    | `host:port` of the node's API server               |
+| `--hiqlite-raft-addr`            | `HIQLITE_RAFT_ADDR`            | `127.0.0.1:8211`    | `host:port` of the node's Raft server              |
+| `--hiqlite-session-ttl-sec`      | `HIQLITE_SESSION_TTL_SEC`      | `3600`              | Lifetime of a new session (activity extends it)    |
+| `--hiqlite-cleanup-interval-sec` | `HIQLITE_CLEANUP_INTERVAL_SEC` | `300`               | Expired-row sweep interval (seconds)               |
+
+**`.env` snippet:**
+
+```env
+HIQLITE_SECRET_API=change-me-hiqlite-api-secret
+HIQLITE_SECRET_RAFT=change-me-hiqlite-raft-secret
+HIQLITE_DATA_DIR=/tmp/oidc_hiqlite
+HIQLITE_SESSION_TTL_SEC=3600
+HIQLITE_CLEANUP_INTERVAL_SEC=300
+```
+
+The node listens only on the host part of each address (loopback by default), and on shutdown
+(Ctrl-C, SIGTERM) the server stops the node cleanly. After an unclean stop (`kill -9`, a crash) the
+node rebuilds its SQLite file from the Raft log on the next start, thanks to the cache crate's
+default `auto-heal` feature. The SQLite file does not shrink after deletes;
+freed pages are reused. A multi-node cluster needs more nodes and secrets shared between them; see
+the [crate README](../crates/oidc-session-hiqlite-cache/README.md).
+
+### `cache-l1-hiqlite` — Two-tier: Moka L1 + Hiqlite L2
+
+Moka in front of Hiqlite, like `cache-l1-sqlite`: reads are served from L1, Hiqlite holds every
+live session. This is the default of the Docker stack (`make hiqlite-up`).
+
+```bash
+cargo run --no-default-features --features cache-l1-hiqlite
+```
+
+**Additional CLI args / env vars:** all of `cache-l1` plus all of `cache-hiqlite`, and one additional L1 TTL override:
+
+| CLI argument           | Environment variable | Default | Description                                         |
+| ---------------------- | -------------------- | ------- | --------------------------------------------------- |
+| `--hiqlite-l1-ttl-sec` | `HIQLITE_L1_TTL_SEC` | `1800`  | Moka L1 TTL when used in front of Hiqlite (seconds) |
+
 ---
 
 ## Docker Compose Reference
@@ -438,13 +544,15 @@ SQLITE_L1_TTL_SEC=1800
 The `docker/docker-compose.redis.yml` stack runs a single Redis 7-alpine
 container tuned for a short-TTL session cache.
 
-#### Why no maintenance sidecar?
+#### Why no maintenance job?
 
 Redis manages its own memory automatically via the `maxmemory` +
 `maxmemory-policy allkeys-lru` configuration: when the memory ceiling is
 reached, the least-recently-used key is evicted.  All cache entries already
 carry an explicit TTL set by the application, so Redis expires them
-passively without any external cron job.
+passively without any external cron job.  Persistence is off (`--save ""`,
+`--appendonly no`), so nothing is written to disk: `/data` is a `tmpfs` and the
+stack has no volume.
 
 #### Compose environment variables
 
@@ -461,8 +569,8 @@ When `REDIS_PASSWORD` is set, update `REDIS_URL` in `.env.local` to
 
 ```bash
 make redis-up      # Start Redis 7
-make redis-down    # Stop containers; preserve redis_data volume
-make redis-destroy # Stop containers AND delete redis_data volume (destructive!)
+make redis-down    # Stop containers (no data kept: persistence is off)
+make redis-destroy # Same as redis-down (the stack has no volume)
 make redis-logs    # Follow logs from all services
 make redis-ps      # Show service status
 make redis-shell   # Open an interactive redis-cli shell inside the container
@@ -513,25 +621,17 @@ environment for local development and CI.
   These per-table settings override the global GUC values **only** for
   `oidc_cache`, leaving all other tables in the database unaffected.
 
-#### `pg-vacuum-cron` (Alpine + BusyBox crond)
+  The library can apply the same parameters itself: set
+  `SqlCacheConfig::postgres_autovacuum = Some(PostgresAutovacuum::aggressive())` and
+  `init_schema()` runs the `ALTER TABLE` (see `crates/axum-oidc-client/DOCUMENTATION.md`). The
+  example does not enable it, because this init script already does.
 
-A lightweight sidecar (~12 MB image) that runs a scheduled
-`VACUUM ANALYZE oidc_cache` job via BusyBox `crond`.
+#### Maintenance
 
-- Schedule is controlled by `VACUUM_SCHEDULE` (default: `0 0 * * *` — every
-  day at **midnight UTC**).
-- Connects to PostgreSQL using credentials from the shared `pg-env` block; the
-  password is stored in `~/.pgpass` (mode 600) so it never appears in process
-  arguments or logs.
-- Before the job runs, the script logs the dead-tuple count.  After the job it
-  logs table size and statistics — all visible in `docker compose logs`.
-
-**Why supplement autovacuum with a scheduled job?**
-
-Autovacuum handles *routine* dead-tuple reclaim, but after large expiry waves
-(e.g. thousands of sessions expiring at once at midnight) the autovacuum daemon
-can fall behind.  A scheduled `VACUUM ANALYZE` ensures the table stays compact
-and planner statistics stay accurate regardless of autovacuum's backlog.
+Nothing is scheduled. `www-server` deletes expired rows itself (the cleanup task, every
+`PG_CLEANUP_INTERVAL_SEC`), and autovacuum, tuned per table by the init script above, reclaims
+the dead tuples and refreshes planner statistics. `make pg-vacuum` runs
+`VACUUM ANALYZE oidc_cache` on demand and prints the table's dead/live tuple counts.
 
 ### Compose environment variables
 
@@ -544,106 +644,115 @@ shell environment variables before running `docker compose`.
 | `POSTGRES_PASSWORD` | `oidc_pass`    | PostgreSQL superuser password                         |
 | `POSTGRES_DB`       | `oidc_cache`   | Database name                                         |
 | `POSTGRES_PORT`     | `5432`         | Host-side port mapping                                |
-| `VACUUM_SCHEDULE`   | `0 0 * * *`    | 5-field cron expression for the nightly VACUUM job    |
 
 ### Make targets (Docker)
 
 ```bash
-make pg-up        # Start the stack (builds pg-vacuum-cron image if needed)
+make pg-up        # Start the stack
 make pg-down      # Stop containers; preserve pg_data volume
 make pg-destroy   # Stop containers AND delete pg_data volume (destructive!)
 make pg-logs      # Follow logs from all services
 make pg-ps        # Show service status
-make pg-vacuum    # Run VACUUM ANALYZE manually (one-shot, useful for testing)
+make pg-vacuum    # Run VACUUM ANALYZE on demand
 make pg-psql      # Open an interactive psql shell inside the postgres container
 ```
 
-**To test the vacuum job without waiting until midnight:**
+---
+
+### MySQL Docker reference
+
+The `docker/docker-compose.mysql.yml` stack runs MySQL 8.0 (InnoDB tuned for a high-churn cache
+table; schema in `docker/mysql/init/01_oidc_cache.sql`) plus `api-server` and `www-server`, built
+with `cache-l1-mysql` by default.
+
+#### Maintenance
+
+Nothing is scheduled. `www-server` deletes expired rows itself, InnoDB's purge thread frees their
+pages for reuse, and the table's transient index statistics (`STATS_PERSISTENT=0`) are
+recalculated automatically once 1/16 of the rows have changed. The `.ibd` file stays at its peak
+size; `make mysql-optimize` rebuilds the table on demand (`OPTIMIZE TABLE` + `ANALYZE TABLE`,
+brief metadata lock).
+
+#### Make targets (MySQL Docker)
 
 ```bash
-# Override the schedule to run every 5 minutes, then restart the stack
-VACUUM_SCHEDULE="*/5 * * * *" make pg-up
-make pg-logs   # watch the vacuum output
+make mysql-up        # Start the stack
+make mysql-down      # Stop containers; preserve mysql_data volume
+make mysql-destroy   # Stop containers AND delete mysql_data volume (destructive!)
+make mysql-logs      # Follow logs from all services
+make mysql-ps        # Show service status
+make mysql-optimize  # Run OPTIMIZE TABLE + ANALYZE TABLE on demand
+make mysql-shell     # Open an interactive mysql shell inside the mysql container
 ```
 
 ---
 
 ### SQLite Docker reference
 
-The `docker/docker-compose.sqlite.yml` stack manages the `sqlite_data` named
-Docker volume and a `sqlite-vacuum-cron` maintenance sidecar.  No database
-server process is started — SQLite is purely file-based.
+The `docker/docker-compose.sqlite.yml` stack runs `api-server` and `www-server`, built with
+`cache-l1-sqlite` by default. No database server process is started — SQLite is purely
+file-based: the database file (`/data/oidc_cache.db`, `SQLITE_URL=sqlite:////data/oidc_cache.db`)
+is on the `sqlite_data` named volume.
 
-#### Services
+`www-server` is the only service that writes it. Its `appuser` has uid 1000, and the on-demand
+`sqlite-tools` helper (used by `make sqlite-shell` and `make sqlite-vacuum`) runs `sqlite3` as
+the same uid, so the file stays writable for `www-server`.
 
-| Service               | Purpose                                                                        |
-| --------------------- | ------------------------------------------------------------------------------ |
-| `sqlite-vacuum-cron`  | Alpine container that runs `VACUUM` + `PRAGMA optimize` on a cron schedule     |
+#### Maintenance
 
-#### `sqlite-vacuum-cron` (Alpine + BusyBox crond)
-
-A lightweight sidecar (~8 MB image) that runs scheduled SQLite maintenance via
-BusyBox `crond`.
-
-- Schedule is controlled by `VACUUM_SCHEDULE` (default: `0 0 * * *` — every
-  day at **midnight UTC**).
-- Mounts the same `sqlite_data` volume as the www-server so it operates on
-  the live database file.
-- The database file is created by the www-server on first connection.  If
-  the file does not exist yet when the cron job fires, the job skips
-  gracefully and retries on the next scheduled run.
-
-**What each step does:**
-
-| Step               | Purpose                                                                              |
-| ------------------ | ------------------------------------------------------------------------------------ |
-| `VACUUM`           | Rewrites the database into a compacted file, returning free pages to the OS.  SQLite does not have a background purge thread — free pages from `DELETE` operations accumulate until `VACUUM` runs. |
-| `PRAGMA optimize`  | SQLite's lightweight equivalent of `ANALYZE`.  Refreshes query-planner statistics for stale tables without rewriting the database file. |
-
-**Why not WAL checkpoint instead?**
-A `PRAGMA wal_checkpoint(TRUNCATE)` only merges the WAL file back into the main
-database; it does not compact free pages left by deletes.  `VACUUM` is still
-required to reclaim that space.
-
-#### Compose environment variables
-
-| Variable           | Default                  | Description                                        |
-| ------------------ | ------------------------ | -------------------------------------------------- |
-| `SQLITE_DB_PATH`   | `/data/oidc_cache.db`    | Absolute path to the database file in the container |
-| `VACUUM_SCHEDULE`  | `0 0 * * *`              | 5-field cron expression for the nightly vacuum job  |
+Nothing is scheduled. `www-server` deletes expired rows itself (the cleanup task) and SQLite
+reuses the freed pages, so the file stays at its peak size. `make sqlite-vacuum` runs `VACUUM` +
+`PRAGMA optimize` on demand; `VACUUM` rewrites the file and locks the database while it runs.
 
 #### Make targets (SQLite Docker)
 
 ```bash
-make sqlite-up       # Start the sqlite_data volume + sqlite-vacuum-cron sidecar
+make sqlite-up       # Start the stack (database on the sqlite_data volume)
 make sqlite-down     # Stop the stack; volume is preserved
 make sqlite-destroy  # Remove the stack AND the sqlite_data volume (destructive!)
 make sqlite-logs     # Follow logs from all services
 make sqlite-ps       # Show service status
-make sqlite-vacuum   # Run VACUUM + PRAGMA optimize manually (one-shot, useful for testing)
+make sqlite-vacuum   # Run VACUUM + PRAGMA optimize on demand
 make sqlite-shell    # Open an interactive sqlite3 shell on oidc_cache.db
 ```
 
-**To test the vacuum job without waiting until midnight:**
+### Hiqlite Docker reference
+
+The `docker/docker-compose.hiqlite.yml` stack runs `api-server` and `www-server`, built with
+`cache-l1-hiqlite` by default (`WWW_FEATURES=cache-hiqlite` for Hiqlite only). There is **no
+database container**: the Hiqlite node runs inside `www-server`, and its data directory
+(`/data/hiqlite`) is on the `hiqlite_data` named volume, so sessions survive a container restart.
+
+#### Why no maintenance or shell?
+
+The SQLite file does not shrink after deletes (freed pages are reused), and a full `VACUUM` through
+Raft is not advisable. Opening the live database with `sqlite3` beside a running node is not safe
+either.
+
+#### Compose environment variables
+
+| Variable                       | Default            | Description                                   |
+| ------------------------------ | ------------------ | --------------------------------------------- |
+| `HIQLITE_SECRET_API`           | *(required)*       | Secret of the node's API server (≥ 16 chars)  |
+| `HIQLITE_SECRET_RAFT`          | *(required)*       | Secret of the node's Raft server (≥ 16 chars) |
+| `HIQLITE_SESSION_TTL_SEC`      | `3600`             | Lifetime of a new session                     |
+| `HIQLITE_CLEANUP_INTERVAL_SEC` | `300`              | Expired-row sweep interval                    |
+| `HIQLITE_L1_TTL_SEC`           | `1800`             | Moka L1 TTL in front of Hiqlite               |
+| `WWW_FEATURES`                 | `cache-l1-hiqlite` | Cache feature compiled into the image         |
+| `WWW_PORT`                     | `8080`             | Host-side port of www-server                  |
+
+#### Make targets (Hiqlite Docker)
 
 ```bash
-# Override the schedule to run every 5 minutes, then restart the stack
-VACUUM_SCHEDULE="*/5 * * * *" make sqlite-up
-make sqlite-logs   # watch the vacuum output
+make hiqlite-up       # Build and start api-server + www-server
+make hiqlite-down     # Stop the stack; volume is preserved
+make hiqlite-destroy  # Remove the stack AND the hiqlite_data volume (destructive!)
+make hiqlite-logs     # Follow logs from all services
+make hiqlite-ps       # Show service status
 ```
 
-After running `make sqlite-up`, set the following in `.env.local`:
-
-```env
-SQLITE_URL=sqlite:////data/oidc_cache.db
-```
-
-Then start the server:
-
-```bash
-make run-sqlite      # SQLite-only cache
-make run-l1-sqlite   # Moka L1 + SQLite L2 (recommended)
-```
+`docker compose stop` / `down` send SIGTERM: `www-server` finishes the requests in flight and shuts
+the Hiqlite node down cleanly (the stack allows 30 s).
 
 ---
 
@@ -655,6 +764,8 @@ Provider-specific example files are available:
 - `.env.github.example` — GitHub OAuth2 configuration
 - `.env.keycloak.example` — Keycloak OIDC configuration
 - `.env.azure.example` — Azure AD / Microsoft Identity Platform
+- `.env.rauthy.example` — Rauthy (self-hosted OIDC; the devcontainer instance, EdDSA, self-signed TLS)
+- `.env.slack.example` — Sign in with Slack (OIDC; `www-server` only: Slack access tokens are not JWTs)
 
 ### Google
 
@@ -859,7 +970,7 @@ cargo run --no-default-features --features cache-l1-pg -- \
   --pg-l1-ttl-sec 1800
 ```
 
-### With OIDC Logout (Keycloak, Azure AD, Okta, Auth0)
+### With OIDC Logout (Keycloak, Azure AD, Okta, Auth0, Rauthy)
 
 ```bash
 cargo run -- \
@@ -935,6 +1046,18 @@ make build-sqlite
 make build-l1-sqlite
 ```
 
+```bash
+# Hiqlite (embedded node)
+make run-hiqlite     # Hiqlite only
+make run-l1-hiqlite  # Two-tier (Moka + Hiqlite)
+
+make dev-hiqlite
+make dev-l1-hiqlite
+
+make build-hiqlite
+make build-l1-hiqlite
+```
+
 ### Other useful targets
 
 ```bash
@@ -969,14 +1092,16 @@ All CLI arguments can be set via environment variables:
 | `--client-id`                | `OAUTH_CLIENT_ID`              | Yes      | —                                            |
 | `--client-secret`            | `OAUTH_CLIENT_SECRET`          | Yes      | —                                            |
 | `--audience`                 | `OAUTH_AUDIENCE`               | No       | — (authorization-request API/resource identifier) |
+| `--extra-auth-params`        | `OAUTH_EXTRA_AUTH_PARAMS`      | No       | — (`key=value&…`, e.g. `access_type=offline&prompt=consent` for Google) |
 | `--issuer`                   | `OAUTH_ISSUER`                 | No       | — (enables OIDC autodiscovery when set)      |
 | `--authorization-endpoint`   | `OAUTH_AUTHORIZATION_ENDPOINT` | No       | — (required when `--issuer` is not set)      |
 | `--token-endpoint`           | `OAUTH_TOKEN_ENDPOINT`         | No       | — (required when `--issuer` is not set)      |
 | `--end-session-endpoint`     | `OAUTH_END_SESSION_ENDPOINT`   | No       | None (only for OIDC-compliant providers)     |
 | `--post-logout-redirect-uri` | `POST_LOGOUT_REDIRECT_URI`     | No       | `/`                                          |
+| `--logout-callback-uri`      | `OAUTH_LOGOUT_CALLBACK_URI`    | No       | None — when set, it is sent to the provider instead of `POST_LOGOUT_REDIRECT_URI` and must be registered there (e.g. `http://localhost:8080/auth/logout/callback`); needed for `?redirect=` to survive an OIDC logout |
 | `--redirect-uri`             | `OAUTH_REDIRECT_URI`           | No       | `http://localhost:8080/auth/callback`        |
 | `--base-path`                | `OAUTH_BASE_PATH`              | No       | `/auth`                                      |
-| `--private-cookie-key`       | `PRIVATE_COOKIE_KEY`           | No       | `private_cookie_key` *(change in prod!)*     |
+| `--private-cookie-key`       | `PRIVATE_COOKIE_KEY`           | **Yes**  | — (at least 32 bytes; `openssl rand -base64 64`) |
 | `--scopes`                   | `OAUTH_SCOPES`                 | No       | `openid,email,profile`                       |
 | `--host`                     | `SERVER_HOST`                  | No       | `127.0.0.1`                                  |
 | `--port`                     | `SERVER_PORT`                  | No       | `8080`                                       |
@@ -1023,6 +1148,20 @@ All CLI arguments can be set via environment variables:
 | `--sqlite-cleanup-interval-sec` | `SQLITE_CLEANUP_INTERVAL_SEC`| `300`                          | Expired-row sweep interval (seconds)                     |
 | `--sqlite-l1-ttl-sec`           | `SQLITE_L1_TTL_SEC`          | `1800`                         | Moka L1 TTL when backed by SQLite (`cache-l1-sqlite` only) |
 
+### Cache — Hiqlite (`cache-hiqlite`, `cache-l1-hiqlite`)
+
+| CLI argument                     | Environment variable           | Default             | Description                                                |
+| -------------------------------- | ------------------------------ | ------------------- | ---------------------------------------------------------- |
+| `--hiqlite-secret-api`           | `HIQLITE_SECRET_API`           | *(required)*        | Secret of the node's API server (≥ 16 characters)          |
+| `--hiqlite-secret-raft`          | `HIQLITE_SECRET_RAFT`          | *(required)*        | Secret of the node's Raft server (≥ 16 characters)         |
+| `--hiqlite-data-dir`             | `HIQLITE_DATA_DIR`             | `/tmp/oidc_hiqlite` | Data directory (created if missing)                        |
+| `--hiqlite-node-id`              | `HIQLITE_NODE_ID`              | `1`                 | Raft node id                                               |
+| `--hiqlite-api-addr`             | `HIQLITE_API_ADDR`             | `127.0.0.1:8210`    | `host:port` of the node's API server                       |
+| `--hiqlite-raft-addr`            | `HIQLITE_RAFT_ADDR`            | `127.0.0.1:8211`    | `host:port` of the node's Raft server                      |
+| `--hiqlite-session-ttl-sec`      | `HIQLITE_SESSION_TTL_SEC`      | `3600`              | Lifetime of a new session                                  |
+| `--hiqlite-cleanup-interval-sec` | `HIQLITE_CLEANUP_INTERVAL_SEC` | `300`               | Expired-row sweep interval (seconds)                       |
+| `--hiqlite-l1-ttl-sec`           | `HIQLITE_L1_TTL_SEC`           | `1800`              | Moka L1 TTL when backed by Hiqlite (`cache-l1-hiqlite` only) |
+
 ---
 
 ## Dotenv File Priority
@@ -1030,8 +1169,9 @@ All CLI arguments can be set via environment variables:
 The application loads environment variables from dotenv files in this order:
 
 1. File specified in `DOTENV_FILE` environment variable
-2. `.env.local` (for local development overrides)
-3. `.env` (for shared defaults)
+2. `../.env.local` — the shared `examples/.env.local` when a server runs from its own directory
+3. `.env.local` (for local development overrides)
+4. `.env` (for shared defaults)
 
 Only the first existing file is loaded.
 
@@ -1043,8 +1183,8 @@ Only the first existing file is loaded.
 # Generate a secure random private cookie key
 openssl rand -base64 64
 
-# Append it to your .env file
-echo "PRIVATE_COOKIE_KEY=$(openssl rand -base64 64)" >> .env
+# Append it to your .env.local file
+echo "PRIVATE_COOKIE_KEY=$(openssl rand -base64 64)" >> .env.local
 ```
 
 ---
@@ -1061,9 +1201,11 @@ echo "PRIVATE_COOKIE_KEY=$(openssl rand -base64 64)" >> .env
 | `GET /api/protected/resource1`    | Reverse proxy → `{api_server}/protected/resource1`    | Yes           |
 | `GET /api/protected/resource2`    | Reverse proxy → `{api_server}/protected/resource2`    | Yes           |
 | `GET /auth`                       | Start OAuth flow (auto-redirect)                      | No            |
+| `GET /auth?redirect=/path`        | Start OAuth flow → `/path` after login                | No            |
 | `GET /auth/callback`              | OAuth callback (auto-handled)                         | No            |
-| `GET /auth/logout`                | Logout → home                                         | No            |
-| `GET /auth/logout?redirect=/path` | Logout → custom path                                  | No            |
+| `POST /auth/logout`               | Logout → home (other methods get `405`)               | No            |
+| `POST /auth/logout?redirect=/path` | Logout → `/path` (with an OIDC provider only when `OAUTH_LOGOUT_CALLBACK_URI` is set) | No |
+| `GET /auth/logout/callback`       | OIDC post-logout callback                             | No            |
 
 ---
 
@@ -1101,7 +1243,7 @@ cargo run --no-default-features --features cache-pg -- \
 cargo run --no-default-features --features cache-l1-pg -- \
   --client-id test --client-secret test
 
-# Manually trigger the vacuum job to verify it works
+# Run VACUUM ANALYZE on demand
 make pg-vacuum
 
 # SQLite smoke test — no Docker stack needed, just a temp file
@@ -1170,11 +1312,26 @@ flag.  Add one of:
 
 - Ensure the **parent directory** of `SQLITE_URL` exists and is writable.
   SQLite creates the file but not its parent directories.
-- If using the Docker volume path (`sqlite:////data/oidc_cache.db`), run
-  `make sqlite-up` first to create the `sqlite_data` volume.
+- The Docker path (`sqlite:////data/oidc_cache.db`) exists only inside the SQLite
+  stack's containers (`make sqlite-up`), on the `sqlite_data` volume.
+- In that stack, "readonly database" or "permission denied" means the file or `/data`
+  is not owned by uid 1000 (`www-server`'s `appuser`), e.g. a volume created by an older
+  version of the example. Fix the owner with
+  `docker compose -f docker/docker-compose.sqlite.yml run --rm --entrypoint chown sqlite-tools -R 1000:1000 /data`,
+  or start over with `make sqlite-destroy`.
 - For in-memory testing use `SQLITE_URL=sqlite://:memory:` — no filesystem
   access required.
 - SQLite does not require credentials — no username or password to configure.
+
+### Hiqlite node does not start
+
+- `HIQLITE_SECRET_API` and `HIQLITE_SECRET_RAFT` are required and must be at least 16 characters.
+- `HIQLITE_DATA_DIR` must be writable (it is created if missing).
+- Ports 8210 / 8211 must be free (another `www-server` with Hiqlite still running?); change them
+  with `HIQLITE_API_ADDR` / `HIQLITE_RAFT_ADDR`.
+- The node was killed (`kill -9`, a crash) instead of stopped with Ctrl-C / SIGTERM? The cache
+  crate's default `auto-heal` feature makes the next start rebuild the SQLite file from the latest
+  snapshot and the Raft log. Without it, Hiqlite refuses to start ("Lock file already exists").
 
 ### Logout Doesn't Work
 
@@ -1192,7 +1349,7 @@ flag.  Add one of:
 - [ ] Generate a strong random `PRIVATE_COOKIE_KEY` (`openssl rand -base64 64`)
 - [ ] Store secrets in environment variables or a secret manager
 - [ ] Use `CODE_CHALLENGE_METHOD=S256` (default)
-- [ ] Set appropriate `session_max_age` (e.g. 30 minutes)
+- [ ] Set appropriate `session_max_age` (e.g. 1800 seconds / 30 minutes)
 - [ ] Request only necessary OAuth scopes
 - [ ] Verify redirect URIs in provider settings
 - [ ] Enable secure cookies (automatic with HTTPS)
@@ -1211,11 +1368,12 @@ flag.  Add one of:
 
 **Why `cache-l1-pg` for single-instance production?**
 
-PostgreSQL gives you durable session persistence (sessions survive restarts),
+PostgreSQL keeps sessions across application restarts and clean database restarts (the table is
+`UNLOGGED`, so a database crash empties it and users log in again),
 easy administration (`psql`, `pg_dump`), and a well-understood operational
 model.  The Moka L1 layer absorbs most reads so PostgreSQL sees minimal load.
-The included Docker Compose stack bundles a nightly `VACUUM ANALYZE` job to
-keep the `oidc_cache` table lean at zero operational overhead.
+No scheduled maintenance is needed: the cache deletes expired rows itself and
+autovacuum (tuned per table in the bundled stack) keeps the `oidc_cache` table lean.
 
 ### Example Production `.env` — PostgreSQL two-tier
 
@@ -1245,7 +1403,6 @@ POSTGRES_USER=oidc_user
 POSTGRES_PASSWORD=strongpassword
 POSTGRES_DB=oidc_cache
 POSTGRES_PORT=5432
-VACUUM_SCHEDULE=0 0 * * *
 ```
 
 Run with:
@@ -1286,17 +1443,17 @@ cargo run --release --no-default-features --features cache-l1-l2
 
 ## Additional Resources
 
-- [Main README](../README.md) — Library documentation
-- [API Documentation](../DOCUMENTATION.md) — Complete API reference
-- [Quick Reference](../QUICK_REFERENCE.md) — Common patterns
-- [Provider Examples](../PROVIDER_EXAMPLES.md) — Detailed provider configs
+- [Main README](../crates/axum-oidc-client/README.md) — Library documentation
+- [API Documentation](../crates/axum-oidc-client/DOCUMENTATION.md) — Complete API reference
+- [Quick Reference](../crates/axum-oidc-client/QUICK_REFERENCE.md) — Common patterns
+- [Provider Examples](../crates/axum-oidc-client/PROVIDER_EXAMPLES.md) — Detailed provider configs
 - [ENV Files Guide](ENV_FILES_GUIDE.md) — Provider env-file reference
 - [`.env.postgres.example`](.env.postgres.example) — Full PostgreSQL + Docker configuration reference
 - [`.env.redis.example`](.env.redis.example) — Redis + Docker configuration reference
 - [`docker/docker-compose.redis.yml`](docker/docker-compose.redis.yml) — Redis 7 stack
-- [`docker/docker-compose.postgres.yml`](docker/docker-compose.postgres.yml) — PostgreSQL 18 + pg-vacuum-cron stack
+- [`docker/docker-compose.postgres.yml`](docker/docker-compose.postgres.yml) — PostgreSQL 18 stack
 - [`.env.sqlite.example`](.env.sqlite.example) — SQLite configuration reference
-- [`docker/docker-compose.sqlite.yml`](docker/docker-compose.sqlite.yml) — SQLite volume helper
+- [`docker/docker-compose.sqlite.yml`](docker/docker-compose.sqlite.yml) — SQLite stack (database on a named volume)
 - [`docker/postgres/init/01_oidc_cache.sql`](docker/postgres/init/01_oidc_cache.sql) — Schema and autovacuum settings
 
 ## License

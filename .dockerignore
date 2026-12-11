@@ -1,0 +1,13 @@
+# Keep the Docker build context small and free of local secrets.
+# The example Dockerfiles use the repository root as their context and copy it
+# with `COPY . .`, so anything not needed to compile the examples is excluded.
+**/target
+.git
+.plans
+.agents
+.devcontainer
+rauthy
+# Local environment files may hold client secrets; never send them to the daemon.
+**/.env
+**/.env.*
+!**/.env.*.example
