@@ -1,16 +1,20 @@
-# docker-compose.postgres.yml — PostgreSQL 18 + nightly VACUUM cron + api-server + www-server
+# docker-compose.postgres.yml — PostgreSQL 18 + api-server + www-server
 #
 # Services
 # ────────
 #   postgres       – PostgreSQL 18 with autovacuum aggressively tuned for the
 #                    `oidc_cache` table (high-churn ephemeral PKCE/session data).
-#   pg-vacuum-cron – A lightweight Alpine-based container that runs a
-#                    `VACUUM ANALYZE oidc_cache` job every day at midnight
-#                    (00:00 server time, UTC by default).
 #   api-server     – JWT-validated API server (internal only, port 8181).
 #   www-server     – OAuth2 / OIDC front-end, exposed on host port 8080.
 #                    Uses PostgreSQL as the session-cache backend
 #                    (cache-pg or cache-l1-pg).
+#
+# Maintenance
+# ───────────
+#   None scheduled.  www-server deletes expired rows itself (cleanup task) and
+#   autovacuum, tuned per table by postgres/init/01_oidc_cache.sql, reclaims the
+#   dead tuples and refreshes statistics.  `make pg-vacuum` runs
+#   `VACUUM ANALYZE oidc_cache` on demand.
 #
 # Quick start
 # ───────────
@@ -24,8 +28,6 @@
 #   POSTGRES_PASSWORD    – superuser password        (default: oidc_pass)
 #   POSTGRES_DB          – database name             (default: oidc_cache)
 #   POSTGRES_PORT        – host-side port mapping    (default: 5432)
-#   VACUUM_SCHEDULE      – cron expression for VACUUM (default: 0 0 * * *)
-#                          Override to test more frequently, e.g. "*/5 * * * *"
 #
 # Application environment variables (set in shared .env.local / DOTENV_FILE)
 # ────────────────────────────────────────────────────────────────────────────
@@ -127,39 +129,6 @@ services:
     networks:
       - oidc-net
 
-  # ── Nightly VACUUM cron ───────────────────────────────────────────────────────
-  #
-  # Why a separate service?
-  #   • PostgreSQL's built-in autovacuum handles *routine* dead-tuple reclaim,
-  #     but after a large expiry wave (e.g. midnight token expiry for thousands
-  #     of sessions) it can be overwhelmed.  A scheduled `VACUUM ANALYZE`
-  #     ensures the table stays compact and planner statistics stay accurate
-  #     regardless of autovacuum's backlog.
-  #   • Running the job inside a separate container keeps the postgres image
-  #     unchanged and avoids pg_cron extension installation complexity.
-  #   • The container uses `crond` from BusyBox (Alpine), consuming < 5 MB RAM
-  #     at idle.
-  pg-vacuum-cron:
-    build:
-      context: ./pg-vacuum-cron
-      dockerfile: Dockerfile
-    container_name: oidc-pg-vacuum-cron
-
-    environment:
-      <<: *pg-env
-      PGHOST: postgres
-      PGPORT: 5432
-      # Override cron schedule (default: every day at midnight UTC).
-      # Standard 5-field cron: minute hour dom month dow
-      VACUUM_SCHEDULE: ${VACUUM_SCHEDULE:-0 0 * * *}
-
-    depends_on:
-      postgres:
-        condition: service_healthy
-
-    networks:
-      - oidc-net
-
   # ── api-server ────────────────────────────────────────────────────────────────
   #
   # JWT-validated API server.  Validates Bearer tokens issued by the OIDC
@@ -167,8 +136,8 @@ services:
   # only from www-server via the internal oidc-net network.
   api-server:
     build:
-      # Build context must be the repository root so the workspace path
-      # `path = "../.."` in Cargo.toml resolves correctly.
+      # Build context must be the repository root so the workspace manifest
+      # and the library crate (crates/axum-oidc-client/) are in the build context.
       context: ../..
       dockerfile: examples/api-server/Dockerfile
     image: axum-api-server:latest

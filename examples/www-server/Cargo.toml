@@ -1,7 +1,9 @@
 [package]
 name = "axum-www-server"
 version = "0.1.0"
-edition = "2024"
+edition.workspace = true
+license.workspace = true
+publish = false
 
 # ─── Cache feature flags ──────────────────────────────────────────────────────
 #
@@ -28,6 +30,10 @@ edition = "2024"
 #             --features cache-sqlite         # SQLite only (no external server required)
 #   cargo run --no-default-features \
 #             --features cache-l1-sqlite      # Moka L1 + SQLite L2 (two-tier)
+#   cargo run --no-default-features \
+#             --features cache-hiqlite        # Hiqlite only (embedded node, no external server)
+#   cargo run --no-default-features \
+#             --features cache-l1-hiqlite     # Moka L1 + Hiqlite L2 (two-tier)
 #
 [features]
 ## L2-only: Redis-backed session cache with no in-process layer.
@@ -57,30 +63,49 @@ cache-sqlite = ["axum-oidc-client/sql-cache-sqlite"]
 ## Two-tier: Moka L1 in front of SQLite L2.
 cache-l1-sqlite = ["cache-l1", "cache-sqlite"]
 
+## Hiqlite-only: an embedded Hiqlite node (Raft-replicated SQLite) started by
+## the server itself; no external server. Not an `axum-oidc-client` feature:
+## the cache crate and `hiqlite` (to configure the node) are direct dependencies.
+cache-hiqlite = ["dep:oidc-session-hiqlite-cache", "dep:hiqlite"]
+
+## Two-tier: Moka L1 in front of Hiqlite L2.
+cache-l1-hiqlite = ["cache-l1", "cache-hiqlite"]
+
 ## Default: Moka in-process cache — no external backend required.
 default = ["cache-l1"]
 
 [dependencies]
-axum = "0.8"
-axum-extra = { version = "0.12", features = [
+# Axum's default features, as in a plain `axum = "0.8"` application.
+axum = { workspace = true, features = ["default"] }
+axum-extra = { workspace = true, features = [
     "cookie",
     "cookie-private",
     "cookie-signed",
 ] }
-tokio = { version = "1.41", features = ["full"] }
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
-tower = "0.5"
+tokio = { workspace = true, features = ["full"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+tower = { workspace = true }
 tower-http = { version = "0.6", features = ["cors", "trace"] }
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-chrono = { version = "0.4", features = ["serde"] }
+tracing = { workspace = true }
+time = { workspace = true }
 # Cache features are activated transitively through this crate's own features
 # (see the [features] section above); do NOT hard-code them here.
-axum-oidc-client = { path = "../.." }
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream"] }
-clap = { version = "4", features = ["derive", "env"] }
-clap_derive = "4"
-dotenv = "0.15"
-base64 = "0.22"
-jsonwebtoken = "10"
+axum-oidc-client = { workspace = true }
+reqwest = { workspace = true, features = ["rustls", "json", "stream"] }
+clap = { workspace = true, features = ["derive", "env"] }
+dotenvy = { workspace = true }
+base64 = { workspace = true }
+jsonwebtoken = { workspace = true }
+# Hiqlite cache (`cache-hiqlite` / `cache-l1-hiqlite`): the server starts its own
+# Hiqlite node, so it needs `hiqlite` itself to configure it. The cache crate's
+# default `auto-heal` feature lets the node recover from an unclean stop.
+oidc-session-hiqlite-cache = { workspace = true, optional = true }
+hiqlite = { workspace = true, optional = true, features = ["sqlite", "ring"] }
+
+[dev-dependencies]
+# Temporary data directories for the Hiqlite cache tests.
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

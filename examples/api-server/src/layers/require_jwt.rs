@@ -81,8 +81,7 @@ where
         let authenticated = request.extensions().get::<OidcClaims>().is_some();
 
         if authenticated {
-            let future = self.inner.call(request);
-            Box::pin(async move { future.await })
+            Box::pin(self.inner.call(request))
         } else {
             Box::pin(async move {
                 Ok((

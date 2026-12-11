@@ -11,7 +11,7 @@
 //! # Authentication
 //!
 //! This route is intentionally **public** and must be registered **outside**
-//! the [`axum_oidc_client::authentication::AuthLayer`] so that it is never
+//! the [`axum_oidc_client::authentication::AuthenticationLayer`] so that it is never
 //! redirected to the OIDC provider.
 //!
 //! # Response
@@ -47,7 +47,7 @@ struct Health {
 /// `GET /health` handler.
 ///
 /// Returns `200 OK` with a JSON body describing the service name and version.
-/// No authentication is required — register this route outside [`AuthLayer`].
+/// No authentication is required — register this route outside [`AuthenticationLayer`].
 ///
 /// # Example response
 ///

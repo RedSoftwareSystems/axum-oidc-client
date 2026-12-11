@@ -83,8 +83,8 @@ services:
   # only from www-server via the internal oidc-l1-net bridge network.
   api-server:
     build:
-      # Build context must be the repository root so the workspace path
-      # `path = "../.."` in Cargo.toml resolves correctly.
+      # Build context must be the repository root so the workspace manifest
+      # and the library crate (crates/axum-oidc-client/) are in the build context.
       context: ../..
       dockerfile: examples/api-server/Dockerfile
     image: axum-api-server:latest

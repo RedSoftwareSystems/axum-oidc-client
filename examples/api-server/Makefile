@@ -147,7 +147,7 @@ dev: install setup
 	$(CARGO_WATCH) \
 		--clear \
 		--delay $(WATCH_DELAY) \
-		--watch $(THIS_DIR)../src \
+		--watch $(THIS_DIR)../../crates/axum-oidc-client/src \
 		--watch $(THIS_DIR)src \
 		--watch $(THIS_DIR)Cargo.toml \
 		--watch "$(ENV_FILE)" \
@@ -191,7 +191,7 @@ release:
 .PHONY: clean
 clean:
 	@echo -e "$(YELLOW)Cleaning build artefacts…$(NC)"
-	@$(CARGO) clean $(MANIFEST)
+	@$(CARGO) clean $(MANIFEST) -p axum-api-server
 	@echo -e "$(GREEN)✓ Clean complete$(NC)"
 
 # ── test ───────────────────────────────────────────────────────────────────────
@@ -207,7 +207,7 @@ test-watch: install
 	@$(CARGO_WATCH) \
 		--clear \
 		--delay $(WATCH_DELAY) \
-		--watch $(THIS_DIR)../src \
+		--watch $(THIS_DIR)../../crates/axum-oidc-client/src \
 		--watch $(THIS_DIR)src \
 		--watch $(THIS_DIR)Cargo.toml \
 		-x "test $(MANIFEST)"

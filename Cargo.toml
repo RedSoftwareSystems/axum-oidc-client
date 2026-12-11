@@ -1,100 +1,78 @@
-[package]
-name = "axum-oidc-client"
-version = "0.7.0"
+# Virtual workspace manifest. The published library lives in
+# `crates/axum-oidc-client/`; the examples are workspace members so they share
+# one Cargo.lock and one target/ directory, and `cargo check --workspace`
+# proves they still compile against the library.
+#
+# `default-members` keeps plain `cargo build` / `cargo test` at the root scoped
+# to the library alone.
+#
+# Feature unification: `--workspace` merges the features the examples enable on
+# the library. Run library feature-matrix checks with `-p axum-oidc-client`.
+[workspace]
+members = [
+    "crates/axum-oidc-client",
+    "crates/oidc-session-core",
+    "crates/oidc-session-moka-cache",
+    "crates/oidc-session-hiqlite-cache",
+    "crates/oidc-session-redis-cache",
+    "crates/oidc-session-sqlx-cache",
+    "examples/api-server",
+    "examples/www-server",
+]
+default-members = ["crates/axum-oidc-client"]
+resolver = "3"
+
+# Package fields shared by the members. `version`: the library crates are
+# released together, and each inherits it with `version.workspace = true` (the
+# examples keep their own). `edition` and `license`: every member, examples
+# included, inherits them.
+[workspace.package]
+version = "0.8.0"
 edition = "2024"
 license = "MIT"
-description = "OpenID Connect (OIDC) and OAuth2 client middleware for Axum web framework"
-documentation = "https://docs.rs/axum-oidc-client"
-homepage = "https://github.com/RedSoftwareSystems/axum-oidc-client"
-repository = "https://github.com/RedSoftwareSystems/axum-oidc-client"
 
-[dependencies]
-tokio = { version = "1.52" }
-reqwest = { version = "0.13", default-features = false, features = ["json", "form"] }
-pkce-std = { version = "0.2", optional = true }
-serde_html_form = "0.4"
-axum-extra = { version = "0.12", optional = true, features = [
-    "cookie",
-    "cookie-private",
-    "cookie-signed",
-] }
-axum = { version = "0.8", optional = true, features = ["macros"] }
-serde = { version = "1.0", features = ["derive"] }
-serde_json = { version = "1.0" }
-rand = { version = "0.10", optional = true }
-http = { version = "1", optional = true }
-futures-util = { version = "0.3" }
-tower = { version = "0.5", optional = true }
+# Members inherit these with `{ workspace = true }`, adding `optional` /
+# `features` at the point of use. Entries carry no features, so a member never
+# gets a feature it did not ask for.
+#
+# Internal crates: the version must match `[workspace.package]`, so a release
+# bumps both.
+#
+# External crates: every dependency used by two or more members, with the
+# version only. `axum`, `hiqlite` and `reqwest` also turn off their default
+# features, so the library crates can do without them (a member cannot turn them back off
+# once the workspace enables them); members that want them name them.
+# A dependency used by a single member stays in that member's manifest.
+[workspace.dependencies]
+axum-oidc-client = { version = "0.8.0", path = "crates/axum-oidc-client" }
+oidc-session-core = { version = "0.8.0", path = "crates/oidc-session-core" }
+oidc-session-moka-cache = { version = "0.8.0", path = "crates/oidc-session-moka-cache" }
+oidc-session-redis-cache = { version = "0.8.0", path = "crates/oidc-session-redis-cache" }
+oidc-session-sqlx-cache = { version = "0.8.0", path = "crates/oidc-session-sqlx-cache" }
+oidc-session-hiqlite-cache = { version = "0.8.0", path = "crates/oidc-session-hiqlite-cache" }
 
-urlencoding = "2"
-uuid = { version = "1", optional = true, features = ["v4"] }
-time = { version = "0.3", optional = true }
-redis = { version = "1.2", optional = true, features = ["tokio-comp", "connection-manager"] }
-moka = { version = "0.12", optional = true, features = ["future"] }
-chrono = { version = "0.4", optional = true, features = ["serde"] }
-tokio-util = { version = "0.7", features = ["rt"] }
-tracing = { version = "0.1", optional = true }
-html-escape = { version = "0.2", optional = true }
-
-# sqlx is pulled in only when at least one sql-cache-* feature is enabled.
-# The runtime is always tokio; the database driver is selected per feature.
-sqlx = { version = "0.9", optional = true, features = ["runtime-tokio", "chrono"] }
-
-# jsonwebtoken and base64 are pulled in only when the `jwt` feature is enabled.
-jsonwebtoken = { version = "10", optional = true, features = ["rust_crypto"] }
-base64 = { version = "0.22", optional = true }
-
-[dev-dependencies]
-mockito = "1"
+axum = { version = "0.8", default-features = false }
+axum-extra = "0.12"
+base64 = "0.23"
+clap = "4"
+dotenvy = "0.15"
+futures-util = "0.3"
+hiqlite = { version = "0.17", default-features = false }
+http = "1"
+jsonwebtoken = "12"
+reqwest = { version = "0.13", default-features = false }
+serde = "1.0"
+serde_json = "1.0"
 tempfile = "3"
+time = "0.3"
+tokio = "1.52"
+tokio-util = "0.7"
+tower = "0.5"
+tracing = "0.1"
+uuid = "1"
 
-[features]
-# ── Top-level features ────────────────────────────────────────────────────────
-# `authentication` – the full OAuth2/OIDC authentication stack: middleware,
-#   session management, cache trait, builder, router, extractors, and logout
-#   handlers.  Enabled by default and implied by every cache/backend feature.
-#
-# `jwt` – JWT validation and inspection utilities.  Enabled by default.
-#
-# Both are in `default` so a plain `[dependencies] axum-oidc-client = "…"`
-# gives users the complete feature set without any extra configuration.
-default = ["server", "authentication", "jwt", "moka-cache", "reqwest-rustls-tls"]
-
-server = ["axum", "axum-extra", "rand", "chrono", "pkce-std", "time", "uuid", "http", "tower", "tracing", "tokio/full"]
-
-authentication = ["server", "dep:html-escape"]
-
-# ── reqwest TLS backends ──────────────────────────────────────────────────────
-# Exactly one should be enabled. `reqwest-rustls-tls` is the default.
-reqwest-rustls-tls          = ["reqwest/rustls"]
-reqwest-native-tls          = ["reqwest/native-tls"]
-reqwest-native-tls-vendored = ["reqwest/native-tls-vendored"]
-
-jwt = ["dep:jsonwebtoken", "dep:base64"]
-
-# ── Moka in-process L1 cache ──────────────────────────────────────────────────
-moka-cache = ["authentication", "dep:moka"]
-
-# ── Redis cache backend ───────────────────────────────────────────────────────
-redis = ["authentication", "dep:redis"]
-redis-native-tls = ["authentication", "redis", "redis?/tokio-native-tls-comp"]
-redis-rustls     = ["authentication", "redis", "redis?/tokio-rustls-comp"]
-
-# ── SQL cache backends ────────────────────────────────────────────────────────
-# Enable exactly one for production use.
-# Multiple can be enabled simultaneously for testing purposes.
-sql-cache-postgres = ["authentication", "dep:sqlx", "sqlx?/postgres"]
-sql-cache-mysql    = ["authentication", "dep:sqlx", "sqlx?/mysql"]
-sql-cache-sqlite   = ["authentication", "dep:sqlx", "sqlx?/sqlite"]
-
-# Convenience feature that enables all three SQL backends at once (for tests).
-sql-cache-all = ["sql-cache-postgres", "sql-cache-mysql", "sql-cache-sqlite"]
-
-# ── WASM support ─────────────────────────────────────────────────────────────
-# Enables JWT support without server-side Axum dependencies. Random-source
-# backend selection for wasm32 targets is left to the final application.
-wasm = ["jwt"]
-
-# Convenience feature that enables all compatible production features in the crate.
-# Rustls is selected for Redis because `redis-native-tls` and `redis-rustls` are mutually exclusive.
-full = ["server", "authentication", "jwt", "moka-cache", "redis", "redis-rustls", "sql-cache-all", "reqwest-rustls-tls"]
+# Nested `if` / `if let` blocks are kept intentionally (see `.agents/skills/control-flow`).
+# Merging them into `&&` chains changes `else` semantics and binding scope.
+# Every library crate opts in with `[lints] workspace = true`.
+[workspace.lints.clippy]
+collapsible_if = "allow"

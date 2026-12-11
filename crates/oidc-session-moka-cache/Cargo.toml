@@ -1,0 +1,22 @@
+[package]
+name = "oidc-session-moka-cache"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "In-process Moka L1 cache for OIDC sessions, optionally in front of any other AuthCache (two-tier), for axum-oidc-client"
+repository = "https://github.com/RedSoftwareSystems/axum-oidc-client"
+readme = "README.md"
+keywords = ["oidc", "oauth2", "session", "cache", "axum"]
+categories = ["authentication", "web-programming"]
+
+[dependencies]
+oidc-session-core = { workspace = true }
+moka = { version = "0.12", features = ["future"] }
+futures-util = { workspace = true }
+time = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time", "sync"] }
+
+[lints]
+workspace = true

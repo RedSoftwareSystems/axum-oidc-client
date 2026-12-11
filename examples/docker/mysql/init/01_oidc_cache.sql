@@ -57,8 +57,10 @@
 --     the idx_oidc_cache_expires index for cleanup and TTL-filtered reads
 --     after the row distribution has shifted significantly.
 --
--- The companion `mysql-optimize-cron` Docker Compose service runs both statements
--- every day at midnight (configurable via OPTIMIZE_SCHEDULE).
+-- Neither is scheduled: www-server deletes expired rows itself, InnoDB reuses
+-- the freed pages, and the transient statistics are recalculated automatically
+-- once 1/16 of the rows have changed.  Run both on demand with
+-- `make mysql-optimize`.
 
 -- ---------------------------------------------------------------------------
 -- Select database
@@ -104,7 +106,8 @@ CREATE TABLE IF NOT EXISTS oidc_cache (
   -- STATS_PERSISTENT=0: keep index statistics in memory only.
   -- Avoids continuous writes to innodb_index_stats / innodb_table_stats for a
   -- table whose row distribution changes constantly.  Statistics are refreshed
-  -- by the nightly ANALYZE TABLE job and on every server restart.
+  -- automatically once 1/16 of the rows have changed, on every server restart,
+  -- and by `make mysql-optimize`.
   STATS_PERSISTENT=0
   COMMENT='axum-oidc-client session / PKCE cache — managed by axum-oidc-client';
 
@@ -129,7 +132,7 @@ CREATE INDEX idx_oidc_cache_expires ON oidc_cache (expires_at);
 -- ---------------------------------------------------------------------------
 
 -- Run ANALYZE TABLE immediately so the optimiser has accurate statistics from
--- the very first query, without waiting for the nightly mysql-optimize-cron job.
+-- the very first query.
 ANALYZE TABLE oidc_cache;
 
 -- ---------------------------------------------------------------------------

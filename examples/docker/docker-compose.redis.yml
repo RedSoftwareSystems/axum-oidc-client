@@ -126,11 +126,12 @@ services:
     ports:
       - "${REDIS_PORT:-6379}:6379"
 
-    volumes:
-      # Named volume keeps the socket and runtime files tidy.
-      # Because persistence is disabled, no data survives a container restart —
-      # which is intentional for an ephemeral session cache.
-      - redis_data:/data
+    # Persistence is disabled, so Redis writes nothing to /data.  A tmpfs
+    # replaces the anonymous volume the image would otherwise create for its
+    # VOLUME /data.  No data survives a container restart — which is
+    # intentional for an ephemeral session cache.
+    tmpfs:
+      - /data
 
     healthcheck:
       test: [ "CMD", "redis-cli", "ping" ]
@@ -149,8 +150,8 @@ services:
   # only from www-server via the internal oidc-redis-net network.
   api-server:
     build:
-      # Build context must be the repository root so the workspace path
-      # `path = "../.."` in Cargo.toml resolves correctly.
+      # Build context must be the repository root so the workspace manifest
+      # and the library crate (crates/axum-oidc-client/) are in the build context.
       context: ../..
       dockerfile: examples/api-server/Dockerfile
     image: axum-api-server:latest
@@ -220,11 +221,6 @@ services:
 
     networks:
       - oidc-redis-net
-
-# ─── Named volumes ────────────────────────────────────────────────────────────
-volumes:
-  redis_data:
-    driver: local
 
 # ─── Networks ─────────────────────────────────────────────────────────────────
 networks:

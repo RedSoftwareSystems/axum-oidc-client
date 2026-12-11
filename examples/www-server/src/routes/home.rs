@@ -108,7 +108,8 @@ pub async fn home(OptionalIdToken(id_token): OptionalIdToken) -> impl IntoRespon
         r#"
                     <a href="/tokeninfo">Token Info</a>
                     <a href="/resources">Resources</a>
-                    <a href="/auth/logout">Logout</a>
+                    <!-- Logout is POST-only (a GET link would answer 405). -->
+                    <form method="post" action="/auth/logout" style="display:inline"><button type="submit" style="background:none;border:none;padding:0;color:inherit;font:inherit;text-decoration:underline;cursor:pointer">Logout</button></form>
         "#
     } else {
         r#"

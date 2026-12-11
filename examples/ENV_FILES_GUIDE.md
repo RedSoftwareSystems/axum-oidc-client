@@ -10,39 +10,69 @@ This directory contains example environment configuration files for different OA
 | `.env.github.example`   | GitHub OAuth2        | ❌ OAuth2 only | ❌ No OIDC logout      |
 | `.env.keycloak.example` | Keycloak             | ✅ Full OIDC   | ✅ RP-Initiated Logout |
 | `.env.azure.example`    | Azure AD / Microsoft | ✅ Full OIDC   | ✅ RP-Initiated Logout |
+| `.env.rauthy.example`   | Rauthy (self-hosted) | ✅ Full OIDC   | ✅ RP-Initiated Logout |
+| `.env.slack.example`    | Slack (Sign in with Slack) | ✅ Full OIDC | ❌ No OIDC logout |
+
+### Cache backend files
+
+These set up a cache backend for `www-server` (copy one to `.env.local` and fill in the provider
+values as above):
+
+| File                    | Cache features                          | Docker stack        |
+| ----------------------- | --------------------------------------- | ------------------- |
+| `.env.redis.example`    | `cache-l2`, `cache-l1-l2`               | `make redis-up`     |
+| `.env.postgres.example` | `cache-pg`, `cache-l1-pg`               | `make pg-up`        |
+| `.env.mysql.example`    | `cache-mysql`, `cache-l1-mysql`         | `make mysql-up`     |
+| `.env.sqlite.example`   | `cache-sqlite`, `cache-l1-sqlite`       | `make sqlite-up`    |
+| `.env.hiqlite.example`  | `cache-hiqlite`, `cache-l1-hiqlite`     | `make hiqlite-up`   |
+
+`.env.hiqlite.example` has two required values of its own: `HIQLITE_SECRET_API` and
+`HIQLITE_SECRET_RAFT` (at least 16 characters each).
 
 ## Quick Setup
 
 ### 1. Choose Your Provider
 
-Copy the appropriate example file to `.env`:
+Copy the appropriate example file to `.env.local` (the file `make` targets and the example servers read by
+default; see [File Priority](#file-priority)):
 
 ```bash
+cd examples   # from the repository root
+
 # For Google
-cp .env.google.example .env
+cp .env.google.example .env.local
 
 # For GitHub
-cp .env.github.example .env
+cp .env.github.example .env.local
 
 # For Keycloak
-cp .env.keycloak.example .env
+cp .env.keycloak.example .env.local
 
 # For Azure AD
-cp .env.azure.example .env
+cp .env.azure.example .env.local
+
+# For Rauthy (the devcontainer's local provider)
+cp .env.rauthy.example .env.local
+
+# For Slack (Sign in with Slack)
+cp .env.slack.example .env.local
 ```
 
 ### 2. Update Credentials
 
-Edit `.env` and replace the placeholder values:
+Edit `.env.local` and replace the placeholder values:
 
 - `OAUTH_CLIENT_ID` - Your OAuth2 client ID
 - `OAUTH_CLIENT_SECRET` - Your OAuth2 client secret
-- `WWW_OAUTH_AUDIENCE` / `API_OAUTH_AUDIENCE` - Optional per-service audience values (no default)
+- `WWW_OAUTH_AUDIENCE` - Optional audience requested at login (no default)
+- `API_OAUTH_AUDIENCE` - The `aud` the API server accepts in access tokens (defaults to `OAUTH_CLIENT_ID`; the
+  API server refuses to start without either)
 - `PRIVATE_COOKIE_KEY` - Generate with: `openssl rand -base64 64`
 
 ### 3. Run the Application
 
 ```bash
+cd www-server   # from examples/
 cargo run
 ```
 
@@ -56,7 +86,7 @@ All providers require these variables:
 OAUTH_CLIENT_ID=your-client-id
 OAUTH_CLIENT_SECRET=your-client-secret
 OAUTH_REDIRECT_URI=http://localhost:8080/auth/callback
-PRIVATE_COOKIE_KEY=your-secure-random-key
+PRIVATE_COOKIE_KEY=your-secure-random-key-at-least-32-bytes
 ```
 
 ### Provider Endpoints
@@ -162,7 +192,7 @@ CUSTOM_CA_CERT=/path/to/ca.pem
 ### Development
 
 1. **Never commit** `.env` files with real credentials
-2. Use `.env.local` for local overrides (already in `.gitignore`)
+2. Keep credentials in `.env.local` (in `.gitignore`)
 3. Generate secure keys: `openssl rand -base64 64`
 4. Use `http://localhost` for redirect URIs
 
@@ -213,16 +243,17 @@ CUSTOM_CA_CERT=/path/to/ca.pem
 The application loads environment files in this order:
 
 1. File specified in `DOTENV_FILE` environment variable
-2. `.env.local` (local overrides, in `.gitignore`)
-3. `.env` (committed configuration)
+2. `../.env.local` — the shared `examples/.env.local` when a server runs from its own directory
+3. `.env.local` (local overrides, in `.gitignore`)
+4. `.env` (shared defaults; also in `.gitignore`)
 
 Only the first existing file is loaded.
 
 ## Additional Resources
 
-- [Main Documentation](../README.md)
-- [Provider Examples](../PROVIDER_EXAMPLES.md)
-- [Security Guidelines](../README.md#security-considerations)
+- [Main Documentation](../crates/axum-oidc-client/README.md)
+- [Provider Examples](../crates/axum-oidc-client/PROVIDER_EXAMPLES.md)
+- [Security Guidelines](../crates/axum-oidc-client/README.md#security-considerations)
 - Sample code in `www-server/src/main.rs`
 - [README](README.md) — full www-server example documentation
 

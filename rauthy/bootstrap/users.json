@@ -1,0 +1,16 @@
+[
+  {
+    "email": "user@localhost",
+    "preferred_username": "user",
+    "given_name": "Demo",
+    "family_name": "User",
+    "password": {
+      "Plain": "user"
+    },
+    "roles": [
+      "user"
+    ],
+    "enabled": true,
+    "email_verified": true
+  }
+]

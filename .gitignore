@@ -30,7 +30,6 @@
 
 # Build artifacts
 target/
-Cargo.lock
 
 # Logs
 *.log
@@ -49,3 +48,7 @@ temp/
 # Don't ignore example credential files
 !*credentials*.example*
 !*secret*.example*
+.plans/archive
+
+# `make run` / `make dev` process-group ids (examples/Makefile)
+examples/.run.pids

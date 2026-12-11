@@ -1,0 +1,66 @@
+services:
+  # The devcontainer itself. The devcontainer CLI starts this stack on the host
+  # daemon, so the bind mounts below resolve against host paths.
+  app:
+    build:
+      context: ..
+      dockerfile: .devcontainer/Dockerfile
+    # Keep the container alive; the devcontainer runtime connects to it.
+    command: sleep infinity
+    init: true
+    cap_add:
+      - SYS_PTRACE
+    security_opt:
+      - seccomp=unconfined
+    hostname: oidc-client-dev
+    # The example www-server (`make -C examples run`). Published on the host's loopback so it
+    # works in every editor: `forwardPorts` is a VS Code feature that Zed does not document.
+    # Changing this needs the devcontainer to be recreated. If host port 8080 is taken, change the
+    # left-hand number (and OAUTH_REDIRECT_URI / POST_LOGOUT_REDIRECT_URI plus the Rauthy client).
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ..:/workspaces/axum-oidc-client:cached
+    environment:
+      # Used by the Redis integration tests (`cargo test --features redis -- --ignored`).
+      REDIS_URL: redis://redis:6379/
+    depends_on:
+      rauthy:
+        condition: service_started
+      redis:
+        condition: service_started
+
+  # Throwaway Redis for the `redis` cache backend tests. No persistence and no
+  # published port: reachable only from the compose network as `redis:6379`.
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+
+  # Test-mode OIDC provider. The demo config (LOCAL_TEST) is unsafe by design;
+  # never use it outside local development.
+  rauthy:
+    image: ghcr.io/sebadob/rauthy:0.38.2
+    environment:
+      LOCAL_TEST: "true"
+      # The browser resolves *.localhost to 127.0.0.1; containers resolve the
+      # network alias below. Same issuer for both sides of the OIDC flow.
+      PUB_URL: rauthy.localhost:8443
+      RP_ID: rauthy.localhost
+      RP_ORIGIN: https://rauthy.localhost:8443
+      BOOTSTRAP_DIR: /app/bootstrap
+    volumes:
+      - ../rauthy/bootstrap:/app/bootstrap:ro
+      # Rauthy runs as uid 10001, so TLS/data must live in named volumes
+      # rather than host bind mounts.
+      - rauthy-tls:/app/tls
+      - rauthy-data:/app/data
+    ports:
+      - "8443:8443"
+    networks:
+      default:
+        aliases:
+          - rauthy.localhost
+
+volumes:
+  rauthy-tls:
+  rauthy-data:

@@ -1,0 +1,31 @@
+[package]
+name = "oidc-session-redis-cache"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Redis cache for OIDC sessions and PKCE verifiers (AuthCache implementation) for axum-oidc-client"
+repository = "https://github.com/RedSoftwareSystems/axum-oidc-client"
+readme = "README.md"
+keywords = ["oidc", "oauth2", "session", "cache", "axum"]
+categories = ["authentication", "web-programming"]
+
+[features]
+# TLS for `rediss://` URLs. Mutually exclusive: enabling both is a compile error.
+rustls = ["redis/tokio-rustls-comp"]
+native-tls = ["redis/tokio-native-tls-comp"]
+
+[dependencies]
+oidc-session-core = { workspace = true }
+# No default features (ACL, streams, geospatial, scripting, big numbers): the
+# cache only sends plain commands.
+redis = { version = "1.2", default-features = false, features = ["tokio-comp", "connection-manager"] }
+tokio = { workspace = true, features = ["sync"] }
+futures-util = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
+uuid = { workspace = true, features = ["v4"] }
+
+[lints]
+workspace = true
